@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:provider/provider.dart';
 import '../../core/theme/app_theme.dart';
 import '../../core/widgets/app_logo.dart';
@@ -13,6 +14,8 @@ class LoginScreen extends StatefulWidget {
 }
 
 class _LoginScreenState extends State<LoginScreen> with SingleTickerProviderStateMixin {
+  static final RegExp _invisibleCharsPattern = RegExp(r'[\u200B-\u200D\uFEFF\r\n]');
+
   final _formKey = GlobalKey<FormState>();
   final _emailController = TextEditingController();
   final _passwordController = TextEditingController();
@@ -211,6 +214,14 @@ class _LoginScreenState extends State<LoginScreen> with SingleTickerProviderStat
                             controller: _emailController,
                             keyboardType: TextInputType.emailAddress,
                             textInputAction: TextInputAction.next,
+                            textCapitalization: TextCapitalization.none,
+                            autocorrect: false,
+                            enableSuggestions: false,
+                            enableIMEPersonalizedLearning: false,
+                            autofillHints: const [AutofillHints.username, AutofillHints.email],
+                            inputFormatters: [
+                              FilteringTextInputFormatter.deny(_invisibleCharsPattern),
+                            ],
                             style: const TextStyle(fontSize: 13.5, color: AppColors.textWhite),
                             onChanged: (_) => auth.clearError(),
                             decoration: const InputDecoration(
@@ -250,9 +261,21 @@ class _LoginScreenState extends State<LoginScreen> with SingleTickerProviderStat
                             key: const ValueKey('login_password_input'),
                             controller: _passwordController,
                             obscureText: _obscurePassword,
+                            keyboardType: TextInputType.visiblePassword,
                             textInputAction: TextInputAction.done,
+                            textCapitalization: TextCapitalization.none,
+                            autocorrect: false,
+                            enableSuggestions: false,
+                            enableIMEPersonalizedLearning: false,
+                            autofillHints: const [AutofillHints.password],
+                            inputFormatters: [
+                              FilteringTextInputFormatter.deny(_invisibleCharsPattern),
+                            ],
                             style: const TextStyle(fontSize: 13.5, color: AppColors.textWhite),
-                            onChanged: (_) => auth.clearError(),
+                            onChanged: (_) {
+                              auth.clearError();
+                              setState(() {});
+                            },
                             onFieldSubmitted: (_) => _handleLogin(),
                             decoration: InputDecoration(
                               hintText: '••••••••',
@@ -283,6 +306,42 @@ class _LoginScreenState extends State<LoginScreen> with SingleTickerProviderStat
                               return null;
                             },
                           ),
+                          if (_passwordController.text.isNotEmpty &&
+                              _passwordController.text != _passwordController.text.trim()) ...[
+                            const SizedBox(height: 6),
+                            Row(
+                              key: const ValueKey('login_password_whitespace_warning'),
+                              children: [
+                                const Icon(Icons.warning_amber_rounded, size: 14, color: AppColors.warning),
+                                const SizedBox(width: 6),
+                                const Expanded(
+                                  child: Text(
+                                    'Mật khẩu đang có khoảng trắng ở đầu hoặc cuối.',
+                                    style: TextStyle(fontSize: 11.5, color: AppColors.warning),
+                                  ),
+                                ),
+                                TextButton(
+                                  key: const ValueKey('login_trim_password_button'),
+                                  style: TextButton.styleFrom(
+                                    padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
+                                    minimumSize: Size.zero,
+                                    tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                                    foregroundColor: AppColors.primaryLight,
+                                  ),
+                                  onPressed: () {
+                                    setState(() {
+                                      final trimmed = _passwordController.text.trim();
+                                      _passwordController.value = TextEditingValue(
+                                        text: trimmed,
+                                        selection: TextSelection.collapsed(offset: trimmed.length),
+                                      );
+                                    });
+                                  },
+                                  child: const Text('Xóa khoảng trắng', style: TextStyle(fontSize: 11.5)),
+                                ),
+                              ],
+                            ),
+                          ],
                         ],
                       ),
 

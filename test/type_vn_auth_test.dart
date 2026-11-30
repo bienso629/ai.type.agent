@@ -1170,5 +1170,61 @@ void main() {
       expect(find.byKey(const ValueKey('admin_access_denied_view')), findsNothing);
       expect(find.byKey(const ValueKey('admin_email_input')), findsOneWidget);
     });
+
+    testWidgets('LoginScreen tắt autocorrect/suggestions cho Android và cảnh báo khoảng trắng thừa trong mật khẩu',
+        (WidgetTester tester) async {
+      final authProvider = AuthProvider(
+        authService: TypeVnAuthService(
+          baseUrl: 'https://type.vn',
+          client: buildRoleMockClient(adminStillInGroup: true),
+        ),
+        storage: StorageService(),
+        db: _NoopDatabaseService(),
+        localConfig: _NoopLocalConfigService(),
+        autoCheck: false,
+      );
+
+      await tester.pumpWidget(
+        ChangeNotifierProvider<AuthProvider>.value(
+          value: authProvider,
+          child: const MaterialApp(
+            home: LoginScreen(),
+          ),
+        ),
+      );
+      await tester.pump(const Duration(milliseconds: 50));
+
+      final userField = tester.widget<TextField>(
+        find.descendant(
+          of: find.byKey(const ValueKey('login_username_input')),
+          matching: find.byType(TextField),
+        ),
+      );
+      final passField = tester.widget<TextField>(
+        find.descendant(
+          of: find.byKey(const ValueKey('login_password_input')),
+          matching: find.byType(TextField),
+        ),
+      );
+
+      expect(userField.autocorrect, isFalse);
+      expect(userField.enableSuggestions, isFalse);
+      expect(passField.autocorrect, isFalse);
+      expect(passField.enableSuggestions, isFalse);
+      expect(passField.keyboardType, TextInputType.visiblePassword);
+
+      // Nhập mật khẩu bị dính dấu cách cuối (rất hay gặp trên bàn phím Android / dán clipboard)
+      await tester.enterText(find.byKey(const ValueKey('login_password_input')), 'secretPass ');
+      await tester.pump();
+      expect(find.byKey(const ValueKey('login_password_whitespace_warning')), findsOneWidget);
+
+      // Bấm "Xóa khoảng trắng" -> tự cắt khoảng trắng thừa và ẩn cảnh báo
+      await tester.ensureVisible(find.byKey(const ValueKey('login_trim_password_button')));
+      await tester.tap(find.byKey(const ValueKey('login_trim_password_button')));
+      await tester.pump();
+
+      expect(find.byKey(const ValueKey('login_password_whitespace_warning')), findsNothing);
+      expect(passField.controller?.text, 'secretPass');
+    });
   });
 }

@@ -301,6 +301,7 @@ class TypeVnAuthService {
   static String _translateNodeBbError(String rawBody, int statusCode) {
     final lower = rawBody.toLowerCase();
     if (lower.contains('invalid-login-credentials') ||
+        lower.contains('invalid-username-or-password') ||
         lower.contains('invalid-credentials') ||
         lower.contains('user-not-found') ||
         lower.contains('no-user') ||
@@ -308,8 +309,11 @@ class TypeVnAuthService {
         lower.contains('invalid-password')) {
       return 'Tài khoản hoặc mật khẩu type.vn không chính xác.';
     }
+    if (lower.contains('ip-locked')) {
+      return 'Địa chỉ IP tạm thời bị khóa trên type.vn do đăng nhập sai quá nhiều lần. Vui lòng thử lại sau hoặc đổi mạng.';
+    }
     if (lower.contains('account-locked')) {
-      return 'Tài khoản tạm thời bị khóa do nhập sai mật khẩu quá nhiều lần. Vui lòng thử lại sau.';
+      return 'Tài khoản đang bị khóa tạm trên type.vn do nhập sai mật khẩu quá nhiều lần (khi đang bị khóa, nhập đúng mật khẩu vẫn bị từ chối cho tới khi hết hạn khóa hoặc quản trị viên mở khóa).';
     }
     if (lower.contains('user-banned')) {
       return 'Tài khoản type.vn này hiện đang bị khóa.';
@@ -453,7 +457,7 @@ class TypeVnAuthService {
     required String usernameOrEmail,
     required String password,
   }) async {
-    final cleanUser = usernameOrEmail.trim();
+    final cleanUser = usernameOrEmail.replaceAll(RegExp(r'[\u200B-\u200D\uFEFF\r\n]'), '').trim();
     if (cleanUser.isEmpty || password.isEmpty) {
       return const TypeVnAuthResult(
         ok: false,
