@@ -320,14 +320,24 @@ class ServerProvider extends ChangeNotifier {
     return false;
   }
 
-  Future<bool> addOrUpdateServer(ServerModel server) async {
+  Future<bool> addOrUpdateServer(ServerModel server, {ServerModel? originalServer}) async {
+    _error = null;
     try {
-      final ok = await _api.updateServer(server);
+      final ok = await _api.updateServer(
+        server,
+        originalId: originalServer?.id,
+        originalIp: originalServer?.serverIp,
+        originalSshPort: originalServer?.sshPort,
+        isEditing: originalServer != null,
+      );
       if (ok) {
         await loadServers(silent: true);
+      } else {
+        _error = 'Không thể lưu cấu hình máy chủ.';
       }
       return ok;
-    } catch (_) {
+    } catch (e) {
+      _error = e.toString();
       return false;
     }
   }

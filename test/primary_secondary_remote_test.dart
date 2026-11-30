@@ -124,7 +124,7 @@ class _FakeLocalConfigService implements LocalConfigService {
   Future<Map<String, dynamic>> loadConfig() async => Map<String, dynamic>.from(_cfg);
 
   @override
-  Future<bool> saveConfig(Map<String, dynamic> updates) async {
+  Future<bool> saveConfig(Map<String, dynamic> updates, {bool allowEmptyServers = false}) async {
     _cfg = {..._cfg, ...updates};
     return true;
   }

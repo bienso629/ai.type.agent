@@ -350,17 +350,43 @@ class ApiService {
     return res.statusCode == 200;
   }
 
-  Future<bool> updateServer(ServerModel server) async {
+  Future<bool> updateServer(
+    ServerModel server, {
+    String? originalId,
+    String? originalIp,
+    int? originalSshPort,
+    bool isEditing = false,
+  }) async {
     if (await _isNativeMode()) {
-      return await _localConfig.addOrUpdateServer(server);
+      return await _localConfig.addOrUpdateServer(
+        server,
+        originalId: originalId,
+        originalIp: originalIp,
+        originalSshPort: originalSshPort,
+        isEditing: isEditing,
+      );
     }
     final baseUrl = await _getBaseUrl();
+    final payload = <String, dynamic>{
+      ...server.toJson(),
+      if (originalId != null && originalId.isNotEmpty) 'original_id': originalId,
+      if (originalIp != null && originalIp.isNotEmpty) 'original_server_ip': originalIp,
+      if (originalSshPort != null) 'original_ssh_port': originalSshPort,
+      'is_editing': isEditing,
+    };
     final res = await _client.post(
       Uri.parse('$baseUrl${ApiConstants.epServersUpdate}'),
       headers: await _getHeaders(),
-      body: jsonEncode(server.toJson()),
+      body: jsonEncode(payload),
     );
-    return res.statusCode == 200;
+    if (res.statusCode != 200) return false;
+    try {
+      final data = jsonDecode(utf8.decode(res.bodyBytes));
+      if (data is Map && data.containsKey('ok')) {
+        return data['ok'] == true;
+      }
+    } catch (_) {}
+    return true;
   }
 
   Future<bool> deleteServer(String serverIp) async {

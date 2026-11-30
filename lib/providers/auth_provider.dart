@@ -1,22 +1,27 @@
-import 'dart:convert';
 import 'package:flutter/material.dart';
-import 'package:http/http.dart' as http;
 import '../core/services/database_service.dart';
 import '../core/services/local_config_service.dart';
 import '../core/services/storage_service.dart';
+import '../core/services/type_vn_auth_service.dart';
 
 class AuthProvider extends ChangeNotifier {
-  final StorageService _storage = StorageService();
-  final DatabaseService _db = DatabaseService();
-  final LocalConfigService _localConfig = LocalConfigService();
-  final http.Client _client = http.Client();
+  static const String requiredGroupSlug = TypeVnAuthService.requiredGroupSlug;
+  static const String adminGroupSlug = TypeVnAuthService.adminGroupSlug;
+  static const Duration _offlineGraceDuration = Duration(hours: 24);
+
+  final StorageService _storage;
+  final DatabaseService _db;
+  final LocalConfigService _localConfig;
+  final TypeVnAuthService _authService;
 
   bool _isLoading = false;
-  bool _isCheckingAuth = false;
-  bool _isAuthenticated = true;
-  String? _userEmail = 'coder@type.ai';
-  String? _userName = 'Developer';
-  String? _authToken = 'native_local_token';
+  bool _isCheckingAuth = true;
+  bool _isAuthenticated = false;
+  String? _userEmail;
+  String? _userName;
+  String? _username;
+  String? _authToken;
+  List<String> _userGroups = const [];
   String? _errorMessage;
 
   bool get isLoading => _isLoading;
@@ -24,27 +29,96 @@ class AuthProvider extends ChangeNotifier {
   bool get isAuthenticated => _isAuthenticated;
   String? get userEmail => _userEmail;
   String? get userName => _userName;
+  String? get username => _username;
   String? get authToken => _authToken;
+  List<String> get userGroups => List.unmodifiable(_userGroups);
   String? get errorMessage => _errorMessage;
+  bool get hasRequiredGroup => TypeVnAuthService.hasRequiredGroupInList(_userGroups);
+  bool get hasAdminGroup => _isAuthenticated && TypeVnAuthService.hasAdminGroupInList(_userGroups);
+  bool get canAccessAiTypeAdmin => hasAdminGroup;
 
-  AuthProvider() {
-    checkAuthStatus();
+  String get displayLabel {
+    if (_userName != null && _userName!.trim().isNotEmpty) return _userName!.trim();
+    if (_username != null && _username!.trim().isNotEmpty) return _username!.trim();
+    if (_userEmail != null && _userEmail!.trim().isNotEmpty) return _userEmail!.trim();
+    return '';
+  }
+
+  AuthProvider({
+    TypeVnAuthService? authService,
+    StorageService? storage,
+    DatabaseService? db,
+    LocalConfigService? localConfig,
+    bool autoCheck = true,
+  })  : _authService = authService ?? TypeVnAuthService(),
+        _storage = storage ?? StorageService(),
+        _db = db ?? DatabaseService(),
+        _localConfig = localConfig ?? LocalConfigService() {
+    if (autoCheck) {
+      checkAuthStatus();
+    } else {
+      _isCheckingAuth = false;
+    }
   }
 
   Future<void> checkAuthStatus() async {
-    try {
-      final email = await _storage.getUserEmail();
-      final name = await _storage.getUserName();
-      final token = await _storage.getAuthToken();
-      if (email != null && email.isNotEmpty) _userEmail = email;
-      if (name != null && name.isNotEmpty) _userName = name;
-      if (token != null && token.isNotEmpty) _authToken = token;
+    _isCheckingAuth = true;
+    notifyListeners();
 
-      final userKey = StorageService.sanitizeUserKey(_userEmail);
-      await _db.switchUser(userKey);
-      await _localConfig.switchUser(userKey);
-    } catch (_) {}
-    _isAuthenticated = true;
+    try {
+      final loggedIn = await _storage.isLoggedIn();
+      final token = (await _storage.getAuthToken())?.trim() ?? '';
+      final savedEmail = await _storage.getUserEmail();
+      final savedName = await _storage.getUserName();
+      final savedUsername = await _storage.getAuthUsername();
+      final savedGroups = await _storage.getAuthGroups();
+      final verifiedAt = await _storage.getAuthVerifiedAt();
+
+      // Từ chối phiên giả/cũ chưa xác thực qua diễn đàn type.vn
+      if (!loggedIn || token.isEmpty || token == 'native_local_token') {
+        await _storage.clearAuth();
+        _resetLocalState();
+        _isCheckingAuth = false;
+        notifyListeners();
+        return;
+      }
+
+      // Kiểm tra trực tuyến lại phiên đăng nhập và quyền nhóm "nhóm-ai-type-agent" trên type.vn
+      final res = await _authService.verifySession(sessionCookie: token);
+      if (res.ok && res.hasRequiredGroup) {
+        await _applyAuthenticatedResult(res, rememberMe: await _storage.getRememberMe());
+        _isCheckingAuth = false;
+        notifyListeners();
+        return;
+      }
+
+      // Nếu lỗi mạng tạm thời và phiên đã từng được xác thực nhóm hợp lệ gần đây -> cho phép dùng tạm
+      if (res.isNetworkError &&
+          verifiedAt != null &&
+          DateTime.now().difference(verifiedAt) <= _offlineGraceDuration &&
+          TypeVnAuthService.hasRequiredGroupInList(savedGroups)) {
+        _authToken = token;
+        _userEmail = savedEmail;
+        _userName = savedName;
+        _username = savedUsername;
+        _userGroups = savedGroups;
+        _isAuthenticated = true;
+        _errorMessage = null;
+        final userKey = StorageService.sanitizeUserKey(_userEmail ?? _username);
+        await _db.switchUser(userKey);
+        await _localConfig.switchUser(userKey);
+        _isCheckingAuth = false;
+        notifyListeners();
+        return;
+      }
+
+      // Phiên hết hạn hoặc tài khoản đã bị gỡ khỏi nhóm "nhóm-ai-type-agent" -> thu hồi quyền ngay
+      await _storage.clearAuth();
+      _resetLocalState(errorMessage: res.errorMessage);
+    } catch (e) {
+      _resetLocalState(errorMessage: 'Không thể kiểm tra trạng thái đăng nhập: $e');
+    }
+
     _isCheckingAuth = false;
     notifyListeners();
   }
@@ -54,11 +128,9 @@ class AuthProvider extends ChangeNotifier {
     required String password,
     bool rememberMe = true,
   }) async {
-    final cleanEmail = email.trim();
-    final cleanPass = password;
-
-    if (cleanEmail.isEmpty || cleanPass.isEmpty) {
-      _errorMessage = 'Vui lòng nhập đầy đủ Email và Mật khẩu';
+    final cleanInput = email.trim();
+    if (cleanInput.isEmpty || password.isEmpty) {
+      _errorMessage = 'Vui lòng nhập đầy đủ Tài khoản/Email và Mật khẩu type.vn.';
       notifyListeners();
       return false;
     }
@@ -68,138 +140,80 @@ class AuthProvider extends ChangeNotifier {
     notifyListeners();
 
     try {
-      final res = await _client.post(
-        Uri.parse('https://api3.tadu.cloud/api/auth/login'),
-        headers: {
-          'Content-Type': 'application/json',
-          'Accept': 'application/json',
-        },
-        body: jsonEncode({
-          'email': cleanEmail,
-          'password': cleanPass,
-        }),
-      ).timeout(const Duration(seconds: 12));
+      final res = await _authService.login(
+        usernameOrEmail: cleanInput,
+        password: password,
+      );
 
-      Map<String, dynamic>? body;
-      try {
-        body = jsonDecode(utf8.decode(res.bodyBytes)) as Map<String, dynamic>?;
-      } catch (_) {}
-
-      if (res.statusCode == 200 && body != null) {
-        if (body['isError'] == true || body['error'] != null) {
-          final errObj = body['error'];
-          if (errObj is Map) {
-            final msgs = <String>[];
-            for (final entry in errObj.entries) {
-              msgs.add(entry.value.toString());
-            }
-            _errorMessage = msgs.join('\n');
-          } else if (errObj is String) {
-            _errorMessage = errObj;
-          } else if (body['message'] != null) {
-            _errorMessage = body['message'].toString();
-          } else {
-            _errorMessage = 'Email hoặc mật khẩu không chính xác';
-          }
-          _isLoading = false;
-          notifyListeners();
-          return false;
-        }
-
-        // Login Succeeded
-        final data = body['data'];
-        String token = '';
-        String name = '';
-        String parsedEmail = cleanEmail;
-
-        if (data is Map<String, dynamic>) {
-          token = data['token']?.toString() ??
-              data['access_token']?.toString() ??
-              data['jwt']?.toString() ??
-              data['accessToken']?.toString() ??
-              '';
-          if (data['user'] is Map) {
-            final userMap = data['user'] as Map<String, dynamic>;
-            parsedEmail = userMap['email']?.toString() ?? cleanEmail;
-            name = userMap['name']?.toString() ?? userMap['full_name']?.toString() ?? '';
-          } else {
-            parsedEmail = data['email']?.toString() ?? cleanEmail;
-            name = data['name']?.toString() ?? '';
-          }
-        } else if (data is String) {
-          token = data;
-        }
-
-        await _storage.setRememberMe(rememberMe);
-        await _storage.setAuthToken(token);
-        await _storage.setUserEmail(parsedEmail);
-        await _storage.setUserName(name);
-        await _storage.setLoggedIn(true);
-
-        _authToken = token;
-        _userEmail = parsedEmail;
-        _userName = name;
-        _isAuthenticated = true;
-        _errorMessage = null;
+      if (res.ok && res.hasRequiredGroup) {
+        await _applyAuthenticatedResult(res, rememberMe: rememberMe);
         _isLoading = false;
-
-        final userKey = StorageService.sanitizeUserKey(parsedEmail);
-        await _db.switchUser(userKey);
-        await _localConfig.switchUser(userKey);
-
         notifyListeners();
         return true;
-      } else {
-        // Handle non-200 or custom error responses
-        if (body != null && body['error'] != null) {
-          final errObj = body['error'];
-          if (errObj is Map) {
-            _errorMessage = errObj.values.map((v) => v.toString()).join('\n');
-          } else {
-            _errorMessage = errObj.toString();
-          }
-        } else if (body != null && body['message'] != null) {
-          _errorMessage = body['message'].toString();
-        } else {
-          _errorMessage = 'Đăng nhập thất bại (Mã lỗi: ${res.statusCode})';
-        }
-        _isLoading = false;
-        notifyListeners();
-        return false;
       }
+
+      _resetLocalState(
+        errorMessage: res.errorMessage ??
+            'Tài khoản chưa nằm trong nhóm "$requiredGroupSlug" trên diễn đàn type.vn.',
+      );
+      _isLoading = false;
+      notifyListeners();
+      return false;
     } catch (e) {
-      _errorMessage = 'Lỗi kết nối máy chủ xác thực Tadu Cloud: $e';
+      _resetLocalState(errorMessage: 'Lỗi xác thực tài khoản type.vn: $e');
       _isLoading = false;
       notifyListeners();
       return false;
     }
   }
 
-  Future<void> loginStandaloneMode() async {
+  Future<void> _applyAuthenticatedResult(
+    TypeVnAuthResult res, {
+    required bool rememberMe,
+  }) async {
+    _authToken = res.sessionCookie;
+    _userEmail = res.email;
+    _userName = res.displayName;
+    _username = res.username;
+    _userGroups = res.groups;
     _isAuthenticated = true;
-    _userEmail = 'local.admin@tadu.cloud';
-    _userName = 'Local Administrator';
-    _authToken = 'native_local_token';
-    await _storage.setLoggedIn(true);
-    await _storage.setUserEmail(_userEmail!);
-    await _storage.setUserName(_userName!);
-    await _storage.setAuthToken(_authToken!);
-    final userKey = StorageService.sanitizeUserKey(_userEmail);
+    _errorMessage = null;
+
+    await _storage.setRememberMe(rememberMe);
+    if (rememberMe) {
+      await _storage.setAuthToken(res.sessionCookie);
+      await _storage.setUserEmail(res.email);
+      await _storage.setUserName(res.displayName);
+      await _storage.setAuthUsername(res.username);
+      await _storage.setAuthGroups(res.groups);
+      await _storage.setAuthVerifiedAt(DateTime.now());
+      await _storage.setLoggedIn(true);
+    } else {
+      await _storage.clearAuth();
+    }
+
+    final userKey = StorageService.sanitizeUserKey(res.email.isNotEmpty ? res.email : res.username);
     await _db.switchUser(userKey);
     await _localConfig.switchUser(userKey);
-    _errorMessage = null;
-    notifyListeners();
   }
 
-  Future<void> logout() async {
-    await _storage.clearAuth();
+  void _resetLocalState({String? errorMessage}) {
     _isAuthenticated = false;
     _authToken = null;
     _userEmail = null;
     _userName = null;
-    _errorMessage = null;
-    await _db.switchUser('');
-    await _localConfig.switchUser('');
+    _username = null;
+    _userGroups = const [];
+    _errorMessage = errorMessage;
+  }
+
+  Future<void> logout() async {
+    final tokenToLogout = _authToken ?? '';
+    if (tokenToLogout.isNotEmpty && tokenToLogout != 'native_local_token') {
+      await _authService.logout(sessionCookie: tokenToLogout);
+    }
+    await _storage.clearAuth();
+    _resetLocalState();
     notifyListeners();
   }
 

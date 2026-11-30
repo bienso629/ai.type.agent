@@ -1500,7 +1500,13 @@ class PrimaryHostServerService {
       if (method == 'POST' && path == ApiConstants.epServersUpdate) {
         final body = await _readJsonBody(req);
         final srv = ServerModel.fromJson(body);
-        final ok = await _config.addOrUpdateServer(srv);
+        final ok = await _config.addOrUpdateServer(
+          srv,
+          originalId: body['original_id']?.toString(),
+          originalIp: body['original_server_ip']?.toString(),
+          originalSshPort: int.tryParse(body['original_ssh_port']?.toString() ?? ''),
+          isEditing: body['is_editing'] == true,
+        );
         if (ok) _emitMutation('servers');
         await _sendJson(res, HttpStatus.ok, {'ok': ok});
         return;

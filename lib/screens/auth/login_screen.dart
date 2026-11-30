@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
+import '../../core/services/type_vn_auth_service.dart';
 import '../../core/theme/app_theme.dart';
 import '../../core/widgets/app_logo.dart';
 import '../../core/widgets/app_toast.dart';
@@ -45,10 +46,11 @@ class _LoginScreenState extends State<LoginScreen> with SingleTickerProviderStat
   }
 
   Future<void> _handleLogin() async {
+    final auth = context.read<AuthProvider>();
+    if (auth.isLoading) return;
     if (!_formKey.currentState!.validate()) return;
 
     FocusScope.of(context).unfocus();
-    final auth = context.read<AuthProvider>();
 
     final success = await auth.login(
       email: _emailController.text,
@@ -56,10 +58,8 @@ class _LoginScreenState extends State<LoginScreen> with SingleTickerProviderStat
       rememberMe: _rememberMe,
     );
 
-    if (mounted) {
-      if (success) {
-        AppToast.success(context, 'Đăng nhập thành công! Chào mừng bạn trở lại.');
-      }
+    if (mounted && success) {
+      AppToast.success(context, 'Đăng nhập type.vn thành công! Chào mừng ${auth.displayLabel}.');
     }
   }
 
@@ -114,13 +114,11 @@ class _LoginScreenState extends State<LoginScreen> with SingleTickerProviderStat
                                   decoration: BoxDecoration(
                                     borderRadius: BorderRadius.circular(4),
                                     boxShadow: [
-                                      // Inner vibrant glow
                                       BoxShadow(
                                         color: AppColors.primary.withValues(alpha: 0.35 + 0.35 * v),
                                         blurRadius: 10 + 14 * v,
                                         spreadRadius: 1 + 3 * v,
                                       ),
-                                      // Outer radiating wave
                                       BoxShadow(
                                         color: AppColors.primaryLight.withValues(alpha: 0.15 + 0.25 * v),
                                         blurRadius: 20 + 22 * v,
@@ -145,27 +143,48 @@ class _LoginScreenState extends State<LoginScreen> with SingleTickerProviderStat
                             ),
                             const SizedBox(height: 6),
                             const Text(
-                              'Đăng nhập tài khoản quản trị để tiếp tục',
+                              'Đăng nhập tài khoản type.vn để sử dụng phần mềm',
+                              textAlign: TextAlign.center,
                               style: TextStyle(
                                 fontSize: 13,
                                 color: AppColors.textMuted,
+                              ),
+                            ),
+                            const SizedBox(height: 10),
+                            Container(
+                              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+                              decoration: BoxDecoration(
+                                color: AppColors.primary.withValues(alpha: 0.14),
+                                borderRadius: BorderRadius.circular(4),
+                                border: Border.all(
+                                  color: AppColors.primaryLight.withValues(alpha: 0.35),
+                                ),
+                              ),
+                              child: const Text(
+                                'Yêu cầu thành viên nhóm: ${TypeVnAuthService.requiredGroupSlug}',
+                                style: TextStyle(
+                                  fontSize: 11.5,
+                                  fontWeight: FontWeight.w600,
+                                  color: AppColors.primaryLight,
+                                ),
                               ),
                             ),
                           ],
                         ),
                       ),
 
-                      const SizedBox(height: 28),
+                      const SizedBox(height: 24),
 
                       // Error Alert Banner
                       if (auth.errorMessage != null) ...[
                         Container(
+                          key: const ValueKey('login_error_banner'),
                           padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
                           decoration: BoxDecoration(
                             color: AppColors.danger.withValues(alpha: 0.12),
                             borderRadius: BorderRadius.circular(4),
                             border: Border.all(
-                              color: AppColors.danger.withValues(alpha: 0.4),
+                              color: AppColors.danger.withValues(alpha: 0.45),
                               width: 1,
                             ),
                           ),
@@ -183,7 +202,7 @@ class _LoginScreenState extends State<LoginScreen> with SingleTickerProviderStat
                                   auth.errorMessage!,
                                   style: const TextStyle(
                                     fontSize: 12.5,
-                                    color: AppColors.primaryLight,
+                                    color: AppColors.textWhite,
                                     height: 1.35,
                                   ),
                                 ),
@@ -194,12 +213,12 @@ class _LoginScreenState extends State<LoginScreen> with SingleTickerProviderStat
                         const SizedBox(height: 18),
                       ],
 
-                      // Email Input Field
+                      // Username / Email Input Field
                       Column(
                         crossAxisAlignment: CrossAxisAlignment.start,
                         children: [
                           const Text(
-                            'Email tài khoản',
+                            'Tài khoản hoặc Email (type.vn)',
                             style: TextStyle(
                               fontSize: 12.5,
                               fontWeight: FontWeight.w600,
@@ -208,25 +227,23 @@ class _LoginScreenState extends State<LoginScreen> with SingleTickerProviderStat
                           ),
                           const SizedBox(height: 6),
                           TextFormField(
+                            key: const ValueKey('login_username_input'),
                             controller: _emailController,
                             keyboardType: TextInputType.emailAddress,
                             textInputAction: TextInputAction.next,
                             style: const TextStyle(fontSize: 13.5, color: AppColors.textWhite),
+                            onChanged: (_) => auth.clearError(),
                             decoration: const InputDecoration(
-                              hintText: 'admin@tadu.vn',
+                              hintText: 'username hoặc email@type.vn',
                               prefixIcon: Icon(
-                                Icons.mail_outline_rounded,
+                                Icons.person_outline_rounded,
                                 size: 18,
                                 color: AppColors.textDim,
                               ),
                             ),
                             validator: (value) {
                               if (value == null || value.trim().isEmpty) {
-                                return 'Vui lòng nhập email';
-                              }
-                              final emailRegex = RegExp(r'^[^@\s]+@[^@\s]+\.[^@\s]+$');
-                              if (!emailRegex.hasMatch(value.trim())) {
-                                return 'Định dạng email không hợp lệ';
+                                return 'Vui lòng nhập tài khoản hoặc email type.vn';
                               }
                               return null;
                             },
@@ -250,10 +267,12 @@ class _LoginScreenState extends State<LoginScreen> with SingleTickerProviderStat
                           ),
                           const SizedBox(height: 6),
                           TextFormField(
+                            key: const ValueKey('login_password_input'),
                             controller: _passwordController,
                             obscureText: _obscurePassword,
                             textInputAction: TextInputAction.done,
                             style: const TextStyle(fontSize: 13.5, color: AppColors.textWhite),
+                            onChanged: (_) => auth.clearError(),
                             onFieldSubmitted: (_) => _handleLogin(),
                             decoration: InputDecoration(
                               hintText: '••••••••',
@@ -280,9 +299,6 @@ class _LoginScreenState extends State<LoginScreen> with SingleTickerProviderStat
                             validator: (value) {
                               if (value == null || value.isEmpty) {
                                 return 'Vui lòng nhập mật khẩu';
-                              }
-                              if (value.length < 6) {
-                                return 'Mật khẩu phải từ 6 ký tự trở lên';
                               }
                               return null;
                             },
@@ -313,17 +329,19 @@ class _LoginScreenState extends State<LoginScreen> with SingleTickerProviderStat
                             ),
                           ),
                           const SizedBox(width: 8),
-                          GestureDetector(
-                            onTap: () {
-                              setState(() {
-                                _rememberMe = !_rememberMe;
-                              });
-                            },
-                            child: const Text(
-                              'Ghi nhớ đăng nhập trên thiết bị',
-                              style: TextStyle(
-                                fontSize: 12.5,
-                                color: AppColors.textMuted,
+                          Expanded(
+                            child: GestureDetector(
+                              onTap: () {
+                                setState(() {
+                                  _rememberMe = !_rememberMe;
+                                });
+                              },
+                              child: const Text(
+                                'Ghi nhớ đăng nhập trên thiết bị',
+                                style: TextStyle(
+                                  fontSize: 12.5,
+                                  color: AppColors.textMuted,
+                                ),
                               ),
                             ),
                           ),
@@ -336,6 +354,7 @@ class _LoginScreenState extends State<LoginScreen> with SingleTickerProviderStat
                       SizedBox(
                         height: 44,
                         child: ElevatedButton(
+                          key: const ValueKey('login_submit_button'),
                           style: ElevatedButton.styleFrom(
                             backgroundColor: AppColors.primary,
                             foregroundColor: Colors.white,
@@ -359,42 +378,19 @@ class _LoginScreenState extends State<LoginScreen> with SingleTickerProviderStat
                                   children: [
                                     Icon(Icons.login_rounded, size: 18),
                                     SizedBox(width: 8),
-                                    Text(
-                                      'Đăng nhập Control Center',
-                                      style: TextStyle(
-                                        fontSize: 14,
-                                        fontWeight: FontWeight.bold,
+                                    Flexible(
+                                      child: Text(
+                                        'Đăng nhập với type.vn',
+                                        maxLines: 1,
+                                        overflow: TextOverflow.ellipsis,
+                                        style: TextStyle(
+                                          fontSize: 14,
+                                          fontWeight: FontWeight.bold,
+                                        ),
                                       ),
                                     ),
                                   ],
                                 ),
-                        ),
-                      ),
-
-                      const SizedBox(height: 12),
-
-                      // Standalone / Local Database & Config Button
-                      SizedBox(
-                        height: 44,
-                        child: OutlinedButton.icon(
-                          icon: const Icon(Icons.laptop_chromebook_rounded, size: 18),
-                          label: const Text(
-                            'Dùng Native (Đọc Local DB & Config)',
-                            style: TextStyle(fontSize: 13.5, fontWeight: FontWeight.w600),
-                          ),
-                          style: OutlinedButton.styleFrom(
-                            foregroundColor: AppColors.primaryLight,
-                            side: BorderSide(color: AppColors.primary.withValues(alpha: 0.5), width: 1.2),
-                            shape: RoundedRectangleBorder(
-                              borderRadius: BorderRadius.circular(4),
-                            ),
-                          ),
-                          onPressed: () async {
-                            await auth.loginStandaloneMode();
-                            if (context.mounted) {
-                              AppToast.success(context, 'Đã mở cơ sở dữ liệu và cấu hình cục bộ');
-                            }
-                          },
                         ),
                       ),
 
@@ -411,11 +407,15 @@ class _LoginScreenState extends State<LoginScreen> with SingleTickerProviderStat
                               color: AppColors.accent.withValues(alpha: 0.8),
                             ),
                             const SizedBox(width: 6),
-                            const Text(
-                              'Kết nối bảo mật HTTPS (api3.tadu.cloud)',
-                              style: TextStyle(
-                                fontSize: 11,
-                                color: AppColors.textDim,
+                            const Flexible(
+                              child: Text(
+                                'Xác thực bảo mật qua diễn đàn type.vn',
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: TextStyle(
+                                  fontSize: 11,
+                                  color: AppColors.textDim,
+                                ),
                               ),
                             ),
                           ],

@@ -1,10 +1,12 @@
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:intl/intl.dart';
+import 'package:provider/provider.dart';
 import '../../core/services/aitype_admin_service.dart';
 import '../../core/services/bank_notification_bridge.dart';
 import '../../core/theme/app_theme.dart';
 import '../../core/widgets/app_toast.dart';
+import '../../providers/auth_provider.dart';
 
 class AiTypeAdminScreen extends StatefulWidget {
   final VoidCallback? onOpenDrawer;
@@ -55,7 +57,7 @@ class _AiTypeAdminScreenState extends State<AiTypeAdminScreen>
   List<Map<String, dynamic>> _recentSmsLogs = const [];
   final TextEditingController _accountNumberCtrl = TextEditingController();
   final TextEditingController _accountHolderCtrl = TextEditingController();
-  final TextEditingController _pricePerMonthCtrl = TextEditingController(text: '2000');
+  final TextEditingController _pricePerMonthCtrl = TextEditingController(text: '225000');
   final TextEditingController _allowedSendersCtrl = TextEditingController(text: 'Vietcombank,VCB');
 
   // Test SMS parser
@@ -64,7 +66,7 @@ class _AiTypeAdminScreenState extends State<AiTypeAdminScreen>
   final TextEditingController _testSenderCtrl = TextEditingController(text: 'Vietcombank');
   final TextEditingController _testMessageCtrl = TextEditingController(
     text:
-        'SD TK 0441000725568 +2,000VND luc 26-11-2026 10:15:00. SD 5,002,000VND. Ref MBVCB.1234567890.AITYP123456',
+        'SD TK 0441000725568 +225,000VND luc 26-11-2026 10:15:00. SD 5,225,000VND. Ref MBVCB.1234567890.AITYP123456',
   );
 
   // Manual payment confirm
@@ -144,7 +146,34 @@ class _AiTypeAdminScreenState extends State<AiTypeAdminScreen>
     }
   }
 
+  AuthProvider? _readAuthOrNull(BuildContext ctx) {
+    try {
+      return ctx.read<AuthProvider>();
+    } catch (_) {
+      return null;
+    }
+  }
+
+  AuthProvider? _watchAuthOrNull(BuildContext ctx) {
+    try {
+      return ctx.watch<AuthProvider>();
+    } catch (_) {
+      return null;
+    }
+  }
+
   Future<void> _bootstrapAuth() async {
+    final appAuth = _readAuthOrNull(context);
+    if (appAuth != null && !appAuth.canAccessAiTypeAdmin) {
+      if (mounted) {
+        setState(() {
+          _checkingAuth = false;
+          _isAuthenticated = false;
+        });
+      }
+      return;
+    }
+
     final creds = await _service.getCredentials();
     if (!mounted) return;
     _apiUrlCtrl.text = creds.apiUrl;
@@ -280,7 +309,7 @@ class _AiTypeAdminScreenState extends State<AiTypeAdminScreen>
         _selectedBankCode = (data['bankCode'] ?? 'VCB').toString();
         _accountNumberCtrl.text = (data['accountNumber'] ?? '').toString();
         _accountHolderCtrl.text = (data['accountHolder'] ?? '').toString();
-        _pricePerMonthCtrl.text = (data['pricePerMonth'] ?? 2000).toString();
+        _pricePerMonthCtrl.text = (data['pricePerMonth'] ?? 225000).toString();
         _allowedSendersCtrl.text = (data['allowedSenders'] ?? 'Vietcombank,VCB').toString();
         _webhookUrl = (data['webhookUrl'] ?? '$_connectedApiUrl/payment/bank-sms').toString();
         _webhookSecret = (data['smsWebhookSecret'] ?? '').toString();
@@ -296,7 +325,7 @@ class _AiTypeAdminScreenState extends State<AiTypeAdminScreen>
   Future<void> _savePaymentConfig({bool rotateSecret = false}) async {
     final accNum = _accountNumberCtrl.text.trim();
     final accHolder = _accountHolderCtrl.text.trim().toUpperCase();
-    final price = int.tryParse(_pricePerMonthCtrl.text.replaceAll(RegExp(r'[^0-9]'), '')) ?? 2000;
+    final price = int.tryParse(_pricePerMonthCtrl.text.replaceAll(RegExp(r'[^0-9]'), '')) ?? 225000;
     if (accNum.isEmpty || accHolder.isEmpty) {
       AppToast.warning(context, 'Vui lòng nhập đầy đủ Số tài khoản và Chủ tài khoản.');
       return;
@@ -315,7 +344,7 @@ class _AiTypeAdminScreenState extends State<AiTypeAdminScreen>
         if (bankObj != null) 'bankName': bankObj['name'],
         'accountNumber': accNum,
         'accountHolder': accHolder,
-        'pricePerMonth': price < 1000 ? 2000 : price,
+        'pricePerMonth': price < 1000 ? 225000 : price,
         'allowedSenders': _allowedSendersCtrl.text.trim(),
         if (rotateSecret) 'rotateSecret': true,
       });
@@ -442,7 +471,7 @@ class _AiTypeAdminScreenState extends State<AiTypeAdminScreen>
     setState(() => _sendingLocalTest = true);
     try {
       final acc = _accountNumberCtrl.text.trim().isEmpty ? '0441000725568' : _accountNumberCtrl.text.trim();
-      final price = int.tryParse(_pricePerMonthCtrl.text.replaceAll(RegExp(r'[^0-9]'), '')) ?? 2000;
+      final price = int.tryParse(_pricePerMonthCtrl.text.replaceAll(RegExp(r'[^0-9]'), '')) ?? 225000;
       final res = await BankNotificationBridge.sendTestForward(
         sender: 'VCB Digibank',
         message: 'SD TK $acc +${_vndFmt.format(price)} VND luc test. Ref MBVCB.TEST.NOORDER',
@@ -888,8 +917,50 @@ class _AiTypeAdminScreenState extends State<AiTypeAdminScreen>
   // ===========================================================================
   bool _isMobile(BuildContext context) => MediaQuery.of(context).size.width < 720;
 
+  Widget _buildAccessDeniedView() {
+    return Scaffold(
+      backgroundColor: AppColors.bgDark,
+      body: Center(
+        child: Container(
+          key: const ValueKey('admin_access_denied_view'),
+          constraints: const BoxConstraints(maxWidth: 420),
+          margin: const EdgeInsets.all(24),
+          padding: const EdgeInsets.all(24),
+          decoration: BoxDecoration(
+            color: AppColors.cardBg,
+            borderRadius: AppRadius.radius,
+            border: Border.all(color: AppColors.borderDark),
+          ),
+          child: const Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Icon(Icons.lock_outline_rounded, size: 32, color: AppColors.danger),
+              SizedBox(height: 12),
+              Text(
+                'Không có quyền truy cập Quản trị AI.Type',
+                textAlign: TextAlign.center,
+                style: TextStyle(fontSize: 15, fontWeight: FontWeight.bold, color: AppColors.textWhite),
+              ),
+              SizedBox(height: 8),
+              Text(
+                'Chỉ những tài khoản thuộc nhóm "${AuthProvider.adminGroupSlug}" trên diễn đàn type.vn mới được phép truy cập màn hình này.',
+                textAlign: TextAlign.center,
+                style: TextStyle(fontSize: 12.5, color: AppColors.textMuted, height: 1.45),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
+    final appAuth = _watchAuthOrNull(context);
+    if (appAuth != null && !appAuth.canAccessAiTypeAdmin) {
+      return _buildAccessDeniedView();
+    }
+
     if (_checkingAuth) {
       return const Scaffold(
         backgroundColor: AppColors.bgDark,
@@ -1495,7 +1566,7 @@ class _AiTypeAdminScreenState extends State<AiTypeAdminScreen>
                       textAlignVertical: TextAlignVertical.center,
                       keyboardType: TextInputType.number,
                       style: _adminInputTextStyle,
-                      decoration: _adminInputDecoration(hintText: '145000'),
+                      decoration: _adminInputDecoration(hintText: '225000'),
                     ),
                   );
                   final sendersField = _labeledField(
@@ -1588,89 +1659,73 @@ class _AiTypeAdminScreenState extends State<AiTypeAdminScreen>
                 value: _webhookUrl,
                 onCopy: () => _copyText(_webhookUrl, 'Webhook URL'),
               ),
-              const SizedBox(height: 10),
+              const SizedBox(height: 12),
+              _copyableField(
+                label: 'Header X-Bank-Webhook-Secret',
+                value: _showWebhookSecret
+                    ? _webhookSecret
+                    : (_webhookSecret.isEmpty ? '--' : '•' * (isMobile ? 24 : 28)),
+                onCopy: () => _copyText(_webhookSecret, 'X-Bank-Webhook-Secret'),
+                extraActions: [
+                  _fieldIconAction(
+                    tooltip: _showWebhookSecret ? 'Ẩn khóa bí mật' : 'Hiện khóa bí mật',
+                    icon: _showWebhookSecret ? Icons.visibility_off_outlined : Icons.visibility_outlined,
+                    color: _showWebhookSecret ? AppColors.textBody : AppColors.textMuted,
+                    onPressed: () => setState(() => _showWebhookSecret = !_showWebhookSecret),
+                  ),
+                ],
+                sideWidget: isMobile
+                    ? null
+                    : SizedBox(
+                        height: 34,
+                        child: OutlinedButton.icon(
+                          onPressed: _savingPaymentConfig
+                              ? null
+                              : () => _savePaymentConfig(rotateSecret: true),
+                          icon: const Icon(Icons.autorenew_rounded, size: 14),
+                          label: const Text('Đổi khóa', style: TextStyle(fontSize: 12, fontWeight: FontWeight.w500)),
+                          style: OutlinedButton.styleFrom(
+                            minimumSize: const Size(0, 34),
+                            fixedSize: const Size.fromHeight(34),
+                            tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                            padding: const EdgeInsets.symmetric(horizontal: 12),
+                            backgroundColor: AppColors.warning.withValues(alpha: 0.08),
+                            foregroundColor: AppColors.warning,
+                            side: BorderSide(color: AppColors.warning.withValues(alpha: 0.4)),
+                            shape: AppRadius.shape,
+                          ),
+                        ),
+                      ),
+              ),
               if (isMobile) ...[
-                _copyableField(
-                  label: 'Header X-Bank-Webhook-Secret',
-                  value: _showWebhookSecret
-                      ? _webhookSecret
-                      : (_webhookSecret.isEmpty ? '--' : '•' * 24),
-                  onCopy: () => _copyText(_webhookSecret, 'X-Bank-Webhook-Secret'),
-                ),
                 const SizedBox(height: 8),
-                Row(
-                  children: [
-                    Expanded(
-                      child: OutlinedButton.icon(
-                        onPressed: () => setState(() => _showWebhookSecret = !_showWebhookSecret),
-                        icon: Icon(
-                          _showWebhookSecret ? Icons.visibility_off_outlined : Icons.visibility_outlined,
-                          size: 15,
-                        ),
-                        label: Text(_showWebhookSecret ? 'Ẩn khóa' : 'Hiện khóa', style: const TextStyle(fontSize: 12)),
-                        style: OutlinedButton.styleFrom(
-                          foregroundColor: AppColors.textWhite,
-                          side: const BorderSide(color: AppColors.borderDark),
-                        ),
-                      ),
+                SizedBox(
+                  width: double.infinity,
+                  height: 36,
+                  child: OutlinedButton.icon(
+                    onPressed: _savingPaymentConfig
+                        ? null
+                        : () => _savePaymentConfig(rotateSecret: true),
+                    icon: const Icon(Icons.autorenew_rounded, size: 15),
+                    label: const Text('Đổi khóa bí mật', style: TextStyle(fontSize: 12, fontWeight: FontWeight.w500)),
+                    style: OutlinedButton.styleFrom(
+                      minimumSize: const Size(0, 36),
+                      fixedSize: const Size.fromHeight(36),
+                      tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                      backgroundColor: AppColors.warning.withValues(alpha: 0.08),
+                      foregroundColor: AppColors.warning,
+                      side: BorderSide(color: AppColors.warning.withValues(alpha: 0.4)),
+                      shape: AppRadius.shape,
                     ),
-                    const SizedBox(width: 8),
-                    Expanded(
-                      child: OutlinedButton.icon(
-                        onPressed: _savingPaymentConfig
-                            ? null
-                            : () => _savePaymentConfig(rotateSecret: true),
-                        icon: const Icon(Icons.autorenew_rounded, size: 15),
-                        label: const Text('Đổi khóa', style: TextStyle(fontSize: 12)),
-                        style: OutlinedButton.styleFrom(
-                          foregroundColor: AppColors.warning,
-                          side: BorderSide(color: AppColors.warning.withValues(alpha: 0.4)),
-                        ),
-                      ),
-                    ),
-                  ],
+                  ),
                 ),
-              ] else
-                Row(
-                  children: [
-                    Expanded(
-                      child: _copyableField(
-                        label: 'Header X-Bank-Webhook-Secret',
-                        value: _showWebhookSecret
-                            ? _webhookSecret
-                            : (_webhookSecret.isEmpty ? '--' : '•' * 28),
-                        onCopy: () => _copyText(_webhookSecret, 'X-Bank-Webhook-Secret'),
-                      ),
-                    ),
-                    const SizedBox(width: 8),
-                    IconButton(
-                      tooltip: _showWebhookSecret ? 'Ẩn khóa bí mật' : 'Hiện khóa bí mật',
-                      icon: Icon(
-                        _showWebhookSecret ? Icons.visibility_off_outlined : Icons.visibility_outlined,
-                        size: 18,
-                        color: AppColors.textDim,
-                      ),
-                      onPressed: () => setState(() => _showWebhookSecret = !_showWebhookSecret),
-                    ),
-                    OutlinedButton.icon(
-                      onPressed: _savingPaymentConfig
-                          ? null
-                          : () => _savePaymentConfig(rotateSecret: true),
-                      icon: const Icon(Icons.autorenew_rounded, size: 15),
-                      label: const Text('Đổi khóa', style: TextStyle(fontSize: 12)),
-                      style: OutlinedButton.styleFrom(
-                        foregroundColor: AppColors.warning,
-                        side: BorderSide(color: AppColors.warning.withValues(alpha: 0.4)),
-                      ),
-                    ),
-                  ],
-                ),
+              ],
               const SizedBox(height: 12),
               Container(
                 width: double.infinity,
                 padding: const EdgeInsets.all(12),
                 decoration: BoxDecoration(
-                  color: AppColors.bgDark,
+                  color: AppColors.inputBg,
                   borderRadius: AppRadius.radius,
                   border: Border.all(color: AppColors.borderDark),
                 ),
@@ -2963,40 +3018,92 @@ class _AiTypeAdminScreenState extends State<AiTypeAdminScreen>
     );
   }
 
+  Widget _fieldIconAction({
+    required String tooltip,
+    required IconData icon,
+    required Color color,
+    required VoidCallback onPressed,
+  }) {
+    return IconButton(
+      tooltip: tooltip,
+      onPressed: onPressed,
+      padding: EdgeInsets.zero,
+      constraints: const BoxConstraints.tightFor(width: 26, height: 26),
+      style: IconButton.styleFrom(
+        minimumSize: const Size(26, 26),
+        fixedSize: const Size(26, 26),
+        padding: EdgeInsets.zero,
+        tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+        shape: AppRadius.shape,
+        hoverColor: AppColors.borderDark.withValues(alpha: 0.7),
+      ),
+      icon: Icon(icon, size: 15, color: color),
+    );
+  }
+
   Widget _copyableField({
     required String label,
     required String value,
     required VoidCallback onCopy,
+    List<Widget> extraActions = const [],
+    Widget? sideWidget,
   }) {
-    return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+    final fieldBox = Container(
+      height: 34,
+      padding: const EdgeInsets.only(left: 10, right: 4),
       decoration: BoxDecoration(
-        color: AppColors.bgDark,
+        color: AppColors.inputBg,
         borderRadius: AppRadius.radius,
         border: Border.all(color: AppColors.borderDark),
       ),
       child: Row(
         children: [
           Expanded(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Text(label, style: const TextStyle(fontSize: 10.5, color: AppColors.textMuted)),
-                const SizedBox(height: 2),
-                SelectableText(
-                  value,
-                  style: const TextStyle(fontFamily: 'monospace', fontSize: 12, color: AppColors.textWhite),
+            child: SingleChildScrollView(
+              scrollDirection: Axis.horizontal,
+              child: SelectableText(
+                value,
+                maxLines: 1,
+                style: const TextStyle(
+                  fontFamily: 'monospace',
+                  fontSize: 12,
+                  color: AppColors.textWhite,
                 ),
-              ],
+              ),
             ),
           ),
-          IconButton(
+          const SizedBox(width: 6),
+          Container(
+            width: 1,
+            height: 16,
+            color: AppColors.borderDark,
+          ),
+          const SizedBox(width: 4),
+          ...extraActions,
+          if (extraActions.isNotEmpty) const SizedBox(width: 2),
+          _fieldIconAction(
             tooltip: 'Sao chép $label',
-            icon: const Icon(Icons.copy_rounded, size: 17, color: AppColors.primaryLight),
+            icon: Icons.copy_rounded,
+            color: AppColors.primaryLight,
             onPressed: onCopy,
           ),
         ],
       ),
+    );
+
+    return _labeledField(
+      label: label,
+      fixedHeight: false,
+      child: sideWidget == null
+          ? fieldBox
+          : Row(
+              crossAxisAlignment: CrossAxisAlignment.center,
+              children: [
+                Expanded(child: fieldBox),
+                const SizedBox(width: 8),
+                sideWidget,
+              ],
+            ),
     );
   }
 

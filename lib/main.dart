@@ -17,6 +17,7 @@ import 'providers/logs_provider.dart';
 import 'providers/metrics_provider.dart';
 import 'providers/server_provider.dart';
 import 'providers/terminal_provider.dart';
+import 'screens/auth/login_screen.dart';
 import 'screens/main_navigation_screen.dart';
 
 void main() async {
@@ -89,9 +90,41 @@ class AiTypeAgentApp extends StatelessWidget {
         scrollBehavior: const MaterialScrollBehavior().copyWith(
           scrollbars: true,
         ),
-        home: const CustomWindowFrame(
+        home: CustomWindowFrame(
           title: 'AI Type Agent - Coding & Infrastructure Management',
-          child: MainNavigationScreen(),
+          child: Consumer<AuthProvider>(
+            builder: (context, auth, _) {
+              if (auth.isCheckingAuth) {
+                return const Scaffold(
+                  backgroundColor: AppColors.bgDark,
+                  body: Center(
+                    child: Column(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        SizedBox(
+                          width: 28,
+                          height: 28,
+                          child: CircularProgressIndicator(
+                            strokeWidth: 2.4,
+                            color: AppColors.primaryLight,
+                          ),
+                        ),
+                        SizedBox(height: 14),
+                        Text(
+                          'Đang xác thực tài khoản type.vn...',
+                          style: TextStyle(fontSize: 13, color: AppColors.textMuted),
+                        ),
+                      ],
+                    ),
+                  ),
+                );
+              }
+              if (!auth.isAuthenticated) {
+                return const LoginScreen();
+              }
+              return const MainNavigationScreen();
+            },
+          ),
         ),
       ),
     );

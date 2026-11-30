@@ -12,11 +12,22 @@ class LocalConfigService {
 
   final EncryptionService _enc = EncryptionService();
   String? _resolvedConfigPath;
+  bool _isCustomTestPath = false;
   String? _currentUserKey;
   Map<String, dynamic> _cachedConfig = {};
+  String? _lastSaveError;
 
   String? get resolvedConfigPath => _resolvedConfigPath;
   String? get currentUserKey => _currentUserKey;
+  String? get lastSaveError => _lastSaveError;
+
+  /// Hỗ trợ test cách ly đường dẫn tệp config (không ảnh hưởng tới người dùng thật).
+  void setCustomConfigPathForTesting(String? path) {
+    _resolvedConfigPath = path;
+    _isCustomTestPath = path != null;
+    _cachedConfig = {};
+    _lastSaveError = null;
+  }
 
   static const Map<String, dynamic> defaultRawConfig = {
     'server_ip': '127.0.0.1',
@@ -102,7 +113,16 @@ class LocalConfigService {
     try {
       final content = await file.readAsString();
       final raw = jsonDecode(content) as Map<String, dynamic>;
+      // Kiểm tra trước khi giải mã vault xem trên đĩa có trường nào chưa mã hóa hay không
       bool needsReSave = false;
+      for (final entry in raw.entries) {
+        if (entry.key == '_encrypted_vault') continue;
+        final v = entry.value;
+        if (v != null && (v is! String || (v.isNotEmpty && !v.startsWith('enc:')))) {
+          needsReSave = true;
+          break;
+        }
+      }
 
       // Decrypt overall vault if present
       if (raw['_encrypted_vault'] != null) {
@@ -142,10 +162,6 @@ class LocalConfigService {
             result[k] = dec;
           }
         } else {
-          // If any field on disk was stored as plaintext, flag for immediate re-encryption
-          if (v != null && (v is! String || !v.startsWith('enc:'))) {
-            needsReSave = true;
-          }
           if (k == 'ssh_port' || k == 'api_port') {
             result[k] = int.tryParse(v.toString()) ?? v;
           } else {
@@ -154,11 +170,13 @@ class LocalConfigService {
         }
       }
 
-      // Ensure each server in servers list is clean and decrypted
+      // Ensure each server in servers list is clean, decrypted, and has a unique stable ID
       if (result['servers'] is List) {
         final rawServers = result['servers'] as List;
         final cleanServers = <Map<String, dynamic>>[];
-        for (final item in rawServers) {
+        final seenIds = <String>{};
+        for (int idx = 0; idx < rawServers.length; idx++) {
+          final item = rawServers[idx];
           if (item is Map) {
             final m = <String, dynamic>{};
             for (final se in item.entries) {
@@ -179,14 +197,31 @@ class LocalConfigService {
                 m[sk] = sv;
               }
             }
+            var id = m['id']?.toString().trim() ?? '';
+            final ip = m['server_ip']?.toString().trim() ?? '';
+            if (id.isEmpty) {
+              id = ip.isNotEmpty ? 'srv_$ip' : 'srv_item_$idx';
+              needsReSave = true;
+            }
+            if (!seenIds.add(id)) {
+              int suffix = 2;
+              while (!seenIds.add('${id}_$suffix')) {
+                suffix++;
+              }
+              id = '${id}_$suffix';
+              needsReSave = true;
+            }
+            m['id'] = id;
             cleanServers.add(m);
           }
         }
         result['servers'] = cleanServers;
       }
 
-      // If servers list is empty, check legacy configs (.tadu_ai_agent) to auto-migrate servers
-      if (result['servers'] == null || (result['servers'] is List && (result['servers'] as List).isEmpty)) {
+      // If servers list is empty, check legacy configs (.tadu_ai_agent) to auto-migrate servers (only once)
+      if (!_isCustomTestPath &&
+          result['legacy_servers_migrated'] != true &&
+          (result['servers'] == null || (result['servers'] is List && (result['servers'] as List).isEmpty))) {
         final home = Platform.environment['HOME'] ?? Platform.environment['USERPROFILE'] ?? '';
         for (final legacyName in ['config_lophocvinhxuan.json', 'config.json']) {
           final legacyFile = File(p.join(home, '.tadu_ai_agent', legacyName));
@@ -197,6 +232,7 @@ class LocalConfigService {
               final legacyList = _extractServersList(legacyRaw);
               if (legacyList.isNotEmpty) {
                 result['servers'] = legacyList;
+                result['legacy_servers_migrated'] = true;
                 needsReSave = true;
                 break;
               }
@@ -223,21 +259,33 @@ class LocalConfigService {
     }
   }
 
-  Future<bool> saveConfig(Map<String, dynamic> newConfig) async {
+  Future<bool> saveConfig(Map<String, dynamic> newConfig, {bool allowEmptyServers = false}) async {
     try {
-      final current = _cachedConfig.isNotEmpty ? Map<String, dynamic>.from(_cachedConfig) : await loadConfig();
+      _lastSaveError = null;
+      if (_cachedConfig.isEmpty) {
+        await loadConfig();
+      }
+      final filePath = await _resolveConfigPath();
+      final current = Map<String, dynamic>.from(_cachedConfig);
       final merged = Map<String, dynamic>.from(current);
 
       for (final e in newConfig.entries) {
-        if (e.key == 'servers' && e.value is List && (e.value as List).isEmpty && current['servers'] is List && (current['servers'] as List).isNotEmpty) {
+        if (!allowEmptyServers &&
+            e.key == 'servers' &&
+            e.value is List &&
+            (e.value as List).isEmpty &&
+            current['servers'] is List &&
+            (current['servers'] as List).isNotEmpty) {
           // Keep current servers if newConfig mistakenly passed empty servers
           continue;
         }
         merged[e.key] = e.value;
       }
 
-      final filePath = await _resolveConfigPath();
       final file = File(filePath);
+      if (!file.parent.existsSync()) {
+        file.parent.createSync(recursive: true);
+      }
 
       final toSave = <String, dynamic>{};
       for (final entry in merged.entries) {
@@ -259,10 +307,21 @@ class LocalConfigService {
       final rawJson = jsonEncode(merged);
       toSave['_encrypted_vault'] = _enc.encryptValue(rawJson);
 
-      await file.writeAsString(const JsonEncoder.withIndent('  ').convert(toSave));
+      final encoded = const JsonEncoder.withIndent('  ').convert(toSave);
+      final tmpFile = File('$filePath.tmp.${DateTime.now().microsecondsSinceEpoch}');
+      try {
+        tmpFile.writeAsStringSync(encoded, flush: true);
+        tmpFile.renameSync(filePath);
+      } catch (_) {
+        try {
+          if (tmpFile.existsSync()) tmpFile.deleteSync();
+        } catch (_) {}
+        file.writeAsStringSync(encoded, flush: true);
+      }
       _cachedConfig = merged;
       return true;
     } catch (e) {
+      _lastSaveError = e.toString();
       return false;
     }
   }
@@ -314,12 +373,53 @@ class LocalConfigService {
     return serversList;
   }
 
-  Future<bool> addOrUpdateServer(ServerModel server) async {
+  String _effectiveServerId(Map<String, dynamic> item) {
+    final rawId = item['id']?.toString().trim() ?? '';
+    if (rawId.isNotEmpty) return rawId;
+    final ip = item['server_ip']?.toString().trim() ?? '';
+    return ip.isNotEmpty ? 'srv_$ip' : '';
+  }
+
+  Future<bool> addOrUpdateServer(
+    ServerModel server, {
+    String? originalId,
+    String? originalIp,
+    int? originalSshPort,
+    bool isEditing = false,
+  }) async {
     final cfg = await loadConfig();
     final servers = _extractServersList(cfg);
 
-    int existingIdx = servers.indexWhere((item) =>
-        item['id'] == server.id || (item['server_ip'] == server.serverIp && item['ssh_port']?.toString() == server.sshPort.toString()));
+    final targetId = server.id.trim();
+    final origId = originalId?.trim() ?? '';
+    final origIp = originalIp?.trim() ?? '';
+
+    // 1. Ưu tiên tuyệt đối khớp chính xác theo ID để sửa đúng dòng (kể cả khi đổi IP/Port hoặc có 2 dòng trùng IP)
+    int existingIdx = -1;
+    if (targetId.isNotEmpty) {
+      existingIdx = servers.indexWhere((item) => _effectiveServerId(item) == targetId);
+    }
+    // 2. Dự phòng nếu ID gốc khác ID mới
+    if (existingIdx < 0 && origId.isNotEmpty) {
+      existingIdx = servers.indexWhere((item) => _effectiveServerId(item) == origId);
+    }
+    // 3. Dự phòng khi sửa bản ghi cũ chưa lưu ID và vừa đổi IP/Port
+    if (existingIdx < 0 && isEditing && origIp.isNotEmpty) {
+      existingIdx = servers.indexWhere(
+        (item) =>
+            item['server_ip']?.toString().trim() == origIp &&
+            (originalSshPort == null || item['ssh_port']?.toString().trim() == originalSshPort.toString()),
+      );
+    }
+    // 4. Chỉ ghép theo (IP, SSH Port, SSH User) khi thêm mới (không ghi đè nhầm dòng khác khi đang sửa)
+    if (existingIdx < 0 && !isEditing) {
+      existingIdx = servers.indexWhere(
+        (item) =>
+            item['server_ip']?.toString().trim() == server.serverIp.trim() &&
+            item['ssh_port']?.toString().trim() == server.sshPort.toString() &&
+            item['ssh_user']?.toString().trim() == server.sshUser.trim(),
+      );
+    }
 
     if (existingIdx >= 0) {
       servers[existingIdx] = server.toJson();
@@ -329,7 +429,9 @@ class LocalConfigService {
 
     final activeId = cfg['active_server_id']?.toString() ?? '';
     final isActive = server.isSelected ||
-        (activeId.isNotEmpty && activeId != 'local' && (activeId == server.id || activeId == server.serverIp));
+        (activeId.isNotEmpty &&
+            activeId != 'local' &&
+            (activeId == server.id || (origId.isNotEmpty && activeId == origId) || activeId == server.serverIp));
 
     if (isActive) {
       cfg['active_server_id'] = server.id;
@@ -345,9 +447,10 @@ class LocalConfigService {
 
     final currentActiveId = cfg['active_server_id']?.toString() ?? '';
     for (int i = 0; i < servers.length; i++) {
-      final sId = servers[i]['id']?.toString();
+      final sId = _effectiveServerId(servers[i]);
       final sIp = servers[i]['server_ip']?.toString();
-      final isAct = (currentActiveId.isNotEmpty && currentActiveId != 'local') && (sId == currentActiveId || sIp == currentActiveId);
+      final isAct = (currentActiveId.isNotEmpty && currentActiveId != 'local') &&
+          (sId == currentActiveId || (sId.isEmpty && sIp == currentActiveId));
       servers[i]['is_selected'] = isAct;
       servers[i]['set_active'] = isAct;
     }
@@ -397,19 +500,22 @@ class LocalConfigService {
     final cfg = await loadConfig();
     final servers = _extractServersList(cfg);
 
+    final hasIdMatch = servers.any((item) => _effectiveServerId(item) == cleanId);
     servers.removeWhere((item) {
-      final id = item['id']?.toString() ?? '';
-      final ip = item['server_ip']?.toString() ?? '';
-      return (id.isNotEmpty && id == cleanId) || (ip.isNotEmpty && ip == cleanId);
+      final id = _effectiveServerId(item);
+      final ip = item['server_ip']?.toString().trim() ?? '';
+      if (hasIdMatch) return id == cleanId;
+      return ip.isNotEmpty && ip == cleanId;
     });
 
     cfg['servers'] = servers;
+    cfg['legacy_servers_migrated'] = true;
     if (cfg['active_server_id'] == serverIdOrIp || cfg['server_ip'] == serverIdOrIp || servers.isEmpty) {
       cfg['active_server_id'] = 'local';
       cfg['server_ip'] = '127.0.0.1';
     }
 
-    return await saveConfig(cfg);
+    return await saveConfig(cfg, allowEmptyServers: true);
   }
 
   Future<String> exportServersJson({bool includeFullConfig = false}) async {

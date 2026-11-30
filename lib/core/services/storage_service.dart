@@ -3,6 +3,7 @@ import 'dart:math';
 import 'package:path/path.dart' as p;
 import 'package:shared_preferences/shared_preferences.dart';
 import '../constants/api_constants.dart';
+import 'encryption_service.dart';
 
 /// Vai trò hoạt động của ứng dụng trong mô hình App Chính <-> App Phụ.
 enum AppRole {
@@ -40,6 +41,9 @@ class StorageService {
   static const String _keyAuthToken = 'auth_token';
   static const String _keyUserEmail = 'user_email';
   static const String _keyUserName = 'user_name';
+  static const String _keyAuthUsername = 'auth_username';
+  static const String _keyAuthGroups = 'auth_groups';
+  static const String _keyAuthVerifiedAt = 'auth_verified_at';
   static const String _keyIsLoggedIn = 'is_logged_in';
   static const String _keyRememberMe = 'remember_me';
   static const String _keyAiTypeAdminApiUrl = 'aitype_admin_api_url';
@@ -51,6 +55,11 @@ class StorageService {
     if (_isInitialized) return;
     _prefs = await SharedPreferences.getInstance();
     _isInitialized = true;
+  }
+
+  /// Reset bộ nhớ đệm SharedPreferences dùng trong unit/widget test.
+  void resetForTest() {
+    _isInitialized = false;
   }
 
   // App Role (Primary / Secondary)
@@ -379,10 +388,15 @@ class StorageService {
     await _prefs.setBool(_keyBiometricEnabled, enabled);
   }
 
-  // Tadu Cloud Authentication
+  // type.vn Forum Authentication
   Future<String?> getAuthToken() async {
     await init();
-    return _prefs.getString(_keyAuthToken);
+    final raw = _prefs.getString(_keyAuthToken);
+    if (raw == null || raw.isEmpty) return null;
+    if (raw.startsWith('enc:')) {
+      return EncryptionService().decryptValue(raw);
+    }
+    return raw;
   }
 
   Future<void> setAuthToken(String? token) async {
@@ -390,7 +404,47 @@ class StorageService {
     if (token == null || token.isEmpty) {
       await _prefs.remove(_keyAuthToken);
     } else {
-      await _prefs.setString(_keyAuthToken, token);
+      await _prefs.setString(_keyAuthToken, EncryptionService().encryptValue(token));
+    }
+  }
+
+  Future<String?> getAuthUsername() async {
+    await init();
+    return _prefs.getString(_keyAuthUsername);
+  }
+
+  Future<void> setAuthUsername(String? username) async {
+    await init();
+    if (username == null || username.isEmpty) {
+      await _prefs.remove(_keyAuthUsername);
+    } else {
+      await _prefs.setString(_keyAuthUsername, username);
+    }
+  }
+
+  Future<List<String>> getAuthGroups() async {
+    await init();
+    return _prefs.getStringList(_keyAuthGroups) ?? const [];
+  }
+
+  Future<void> setAuthGroups(List<String> groups) async {
+    await init();
+    await _prefs.setStringList(_keyAuthGroups, groups);
+  }
+
+  Future<DateTime?> getAuthVerifiedAt() async {
+    await init();
+    final raw = _prefs.getString(_keyAuthVerifiedAt);
+    if (raw == null || raw.isEmpty) return null;
+    return DateTime.tryParse(raw);
+  }
+
+  Future<void> setAuthVerifiedAt(DateTime? dt) async {
+    await init();
+    if (dt == null) {
+      await _prefs.remove(_keyAuthVerifiedAt);
+    } else {
+      await _prefs.setString(_keyAuthVerifiedAt, dt.toIso8601String());
     }
   }
 
@@ -494,6 +548,9 @@ class StorageService {
     await _prefs.remove(_keyAuthToken);
     await _prefs.remove(_keyUserEmail);
     await _prefs.remove(_keyUserName);
+    await _prefs.remove(_keyAuthUsername);
+    await _prefs.remove(_keyAuthGroups);
+    await _prefs.remove(_keyAuthVerifiedAt);
     await _prefs.setBool(_keyIsLoggedIn, false);
   }
 

@@ -319,9 +319,10 @@ class _ServersScreenState extends State<ServersScreen> {
     String selectedAgentMode = existing?.agentMode ?? 'systemd';
     String selectedCliBinary = existing?.cliBinary ?? 'agy';
     bool isServiceActive = existing != null && (existing.status == 'online' || existing.status == 'active');
+    bool isSaving = false;
 
     showDialog(
-      context: context,
+      context: this.context,
       builder: (ctx) => StatefulBuilder(
         builder: (ctx, setDialogState) {
           final isDeployingThis = existing != null && _deployingServerId == existing.id;
@@ -866,39 +867,89 @@ class _ServersScreenState extends State<ServersScreen> {
             ),
             actions: [
               TextButton(
-                onPressed: () => Navigator.pop(ctx),
+                onPressed: isSaving ? null : () => Navigator.pop(ctx),
                 child: const Text('Hủy', style: TextStyle(color: AppColors.textMuted)),
               ),
               ElevatedButton.icon(
+                key: const ValueKey('server_dialog_submit_button'),
                 style: ElevatedButton.styleFrom(backgroundColor: AppColors.primary),
-                icon: const Icon(Icons.save_rounded, size: 16),
-                label: Text(existing != null ? 'Cập Nhật' : 'Thêm Máy Chủ'),
-                onPressed: () async {
-                  if (ipCtrl.text.trim().isEmpty) {
-                    AppToast.error(context, 'Vui lòng nhập địa chỉ IP hoặc Hostname!');
-                    return;
-                  }
-                  final newServer = ServerModel(
-                    id: existing?.id ?? 'srv_${DateTime.now().millisecondsSinceEpoch}',
-                    name: nameCtrl.text.trim().isEmpty ? ipCtrl.text.trim() : nameCtrl.text.trim(),
-                    serverIp: ipCtrl.text.trim(),
-                    sshPort: int.tryParse(portCtrl.text.trim()) ?? 22,
-                    apiPort: int.tryParse(apiPortCtrl.text.trim()) ?? 8000,
-                    sshUser: userCtrl.text.trim().isEmpty ? 'root' : userCtrl.text.trim(),
-                    sshPass: passCtrl.text.trim(),
-                    remoteWorkDir: remoteDirCtrl.text.trim().isEmpty ? '/opt/ai_agent' : remoteDirCtrl.text.trim(),
-                    agentMode: selectedAgentMode,
-                    cliBinary: selectedCliBinary,
-                    isSelected: existing?.isSelected ?? false,
-                  );
-                  Navigator.pop(ctx);
-                  await context.read<ServerProvider>().addOrUpdateServer(newServer);
-                  if (mounted) {
-                    _searchCtrl.clear();
-                    setState(() => _searchQuery = '');
-                    AppToast.success(this.context, 'Đã lưu thông tin máy chủ "${newServer.name}" (${newServer.isCliMode ? 'Chế độ 2: CLI ${newServer.cliBinary}' : 'Chế độ 1: Systemd'})!');
-                  }
-                },
+                icon: isSaving
+                    ? const SizedBox(
+                        width: 14,
+                        height: 14,
+                        child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white),
+                      )
+                    : const Icon(Icons.save_rounded, size: 16),
+                label: Text(isSaving ? 'Đang lưu...' : (existing != null ? 'Cập Nhật' : 'Thêm Máy Chủ')),
+                onPressed: isSaving
+                    ? null
+                    : () async {
+                        final trimmedIp = ipCtrl.text.trim();
+                        if (trimmedIp.isEmpty) {
+                          AppToast.error(this.context, 'Vui lòng nhập địa chỉ IP hoặc Hostname!');
+                          return;
+                        }
+                        final trimmedName = nameCtrl.text.trim().isEmpty ? trimmedIp : nameCtrl.text.trim();
+                        final parsedSshPort = int.tryParse(portCtrl.text.trim()) ?? 22;
+                        final parsedApiPort = int.tryParse(apiPortCtrl.text.trim()) ?? 8000;
+                        final trimmedUser = userCtrl.text.trim().isEmpty ? 'root' : userCtrl.text.trim();
+                        final trimmedPass = passCtrl.text.trim();
+                        final trimmedDir = remoteDirCtrl.text.trim().isEmpty ? '/opt/ai_agent' : remoteDirCtrl.text.trim();
+
+                        final newServer = existing != null
+                            ? existing.copyWith(
+                                id: existing.id.trim().isNotEmpty
+                                    ? existing.id
+                                    : 'srv_${DateTime.now().millisecondsSinceEpoch}',
+                                name: trimmedName,
+                                serverIp: trimmedIp,
+                                sshPort: parsedSshPort,
+                                apiPort: parsedApiPort,
+                                sshUser: trimmedUser,
+                                sshPass: trimmedPass,
+                                remoteWorkDir: trimmedDir,
+                                agentMode: selectedAgentMode,
+                                cliBinary: selectedCliBinary,
+                              )
+                            : ServerModel(
+                                id: 'srv_${DateTime.now().millisecondsSinceEpoch}',
+                                name: trimmedName,
+                                serverIp: trimmedIp,
+                                sshPort: parsedSshPort,
+                                apiPort: parsedApiPort,
+                                sshUser: trimmedUser,
+                                sshPass: trimmedPass,
+                                remoteWorkDir: trimmedDir,
+                                agentMode: selectedAgentMode,
+                                cliBinary: selectedCliBinary,
+                                isSelected: false,
+                              );
+
+                        setDialogState(() => isSaving = true);
+                        final serverProvider = this.context.read<ServerProvider>();
+                        final ok = await serverProvider.addOrUpdateServer(
+                          newServer,
+                          originalServer: existing,
+                        );
+                        if (!mounted) return;
+                        if (ok) {
+                          if (ctx.mounted) Navigator.pop(ctx);
+                          _searchCtrl.clear();
+                          setState(() => _searchQuery = '');
+                          AppToast.success(
+                            this.context,
+                            'Đã lưu thông tin máy chủ "${newServer.name}" (${newServer.isCliMode ? 'Chế độ 2: CLI ${newServer.cliBinary}' : 'Chế độ 1: Systemd'})!',
+                          );
+                        } else {
+                          if (ctx.mounted) {
+                            setDialogState(() => isSaving = false);
+                          }
+                          AppToast.error(
+                            this.context,
+                            serverProvider.error ?? 'Không thể lưu thông tin máy chủ. Vui lòng thử lại!',
+                          );
+                        }
+                      },
               ),
             ],
           );

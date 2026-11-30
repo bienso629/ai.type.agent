@@ -6,6 +6,7 @@ import '../../core/services/primary_host_server_service.dart';
 import '../../core/theme/app_theme.dart';
 import '../../core/widgets/app_logo.dart';
 import '../../core/widgets/app_toast.dart';
+import '../../providers/auth_provider.dart';
 import '../../providers/chat_provider.dart';
 import '../../providers/gateway_provider.dart';
 import '../../providers/server_provider.dart';
@@ -165,8 +166,9 @@ class _MainNavigationScreenState extends State<MainNavigationScreen> with Widget
     ServerSetupScreen(onOpenDrawer: _openMobileDrawer), // 2: setup
     TerminalScreen(onOpenDrawer: _openMobileDrawer), // 3: terminal
     SettingsScreen(onOpenDrawer: _openMobileDrawer), // 4: settings
-    AiTypeAdminScreen(onOpenDrawer: _openMobileDrawer), // 5: admin
   ];
+
+  late final Widget _mobileAdminScreen = AiTypeAdminScreen(onOpenDrawer: _openMobileDrawer);
 
   late final List<Widget> _desktopScreens = [
     ChatScreen(
@@ -181,10 +183,11 @@ class _MainNavigationScreenState extends State<MainNavigationScreen> with Widget
     const ServerSetupScreen(), // 2: setup
     const SizedBox.shrink(), // 3: terminal is embedded directly in ChatScreen on desktop
     const SettingsScreen(), // 4: settings
-    const AiTypeAdminScreen(), // 5: admin
   ];
 
-  int get _stackIndex {
+  static const Widget _desktopAdminScreen = AiTypeAdminScreen();
+
+  int _effectiveStackIndex(bool canAccessAdmin) {
     switch (_activeTabKey) {
       case 'chat':
         return 0;
@@ -197,13 +200,13 @@ class _MainNavigationScreenState extends State<MainNavigationScreen> with Widget
       case 'settings':
         return 4;
       case 'admin':
-        return 5;
+        return canAccessAdmin ? 5 : 0;
       default:
         return 0;
     }
   }
 
-  List<Map<String, dynamic>> _getVisibleTabs(bool isLocal) {
+  List<Map<String, dynamic>> _getVisibleTabs(bool isLocal, {required bool canAccessAdmin}) {
     return [
       {
         'key': 'chat',
@@ -238,14 +241,15 @@ class _MainNavigationScreenState extends State<MainNavigationScreen> with Widget
         'mobileIcon': Icons.terminal_rounded,
         'shortLabel': 'Terminal',
       },
-      {
-        'key': 'admin',
-        'title': 'Quản trị AI.Type',
-        'subtitle': 'Thanh toán SMS, License Keys & Thành viên type.vn',
-        'icon': Icons.admin_panel_settings_outlined,
-        'mobileIcon': Icons.admin_panel_settings_rounded,
-        'shortLabel': 'Quản trị',
-      },
+      if (canAccessAdmin)
+        {
+          'key': 'admin',
+          'title': 'Quản trị AI.Type',
+          'subtitle': 'Thanh toán SMS, License Keys & Thành viên type.vn',
+          'icon': Icons.admin_panel_settings_outlined,
+          'mobileIcon': Icons.admin_panel_settings_rounded,
+          'shortLabel': 'Quản trị',
+        },
       {
         'key': 'settings',
         'title': 'Cấu hình',
@@ -259,13 +263,22 @@ class _MainNavigationScreenState extends State<MainNavigationScreen> with Widget
 
   @override
   Widget build(BuildContext context) {
+    final canAccessAdmin = _watchAuthOrNull(context)?.canAccessAiTypeAdmin ?? false;
+    if (!canAccessAdmin && _activeTabKey == 'admin') {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted && _activeTabKey == 'admin') {
+          setState(() => _activeTabKey = 'chat');
+        }
+      });
+    }
+
     return LayoutBuilder(
       builder: (context, constraints) {
         final isDesktop = constraints.maxWidth >= 900;
         if (isDesktop) {
-          return _buildDesktopLayout();
+          return _buildDesktopLayout(canAccessAdmin: canAccessAdmin);
         } else {
-          return _buildMobileLayout();
+          return _buildMobileLayout(canAccessAdmin: canAccessAdmin);
         }
       },
     );
@@ -280,10 +293,130 @@ class _MainNavigationScreenState extends State<MainNavigationScreen> with Widget
         visualDensity: VisualDensity.standard,
       );
 
+  AuthProvider? _watchAuthOrNull(BuildContext ctx) {
+    try {
+      return ctx.watch<AuthProvider>();
+    } catch (_) {
+      return null;
+    }
+  }
+
+  Future<void> _confirmLogout(AuthProvider auth, {bool closeDrawer = false}) async {
+    if (closeDrawer && (_mobileScaffoldKey.currentState?.isDrawerOpen ?? false)) {
+      Navigator.of(context).pop();
+    }
+    if (!mounted) return;
+    final accountLabel = auth.displayLabel.isNotEmpty ? auth.displayLabel : 'type.vn';
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (dialogCtx) {
+        return AlertDialog(
+          backgroundColor: AppColors.cardDark,
+          shape: RoundedRectangleBorder(
+            borderRadius: BorderRadius.circular(12),
+            side: const BorderSide(color: AppColors.borderDark),
+          ),
+          title: const Row(
+            children: [
+              Icon(Icons.logout_rounded, size: 18, color: AppColors.danger),
+              SizedBox(width: 8),
+              Text(
+                'Đăng xuất tài khoản',
+                style: TextStyle(fontSize: 15, fontWeight: FontWeight.bold, color: AppColors.textWhite),
+              ),
+            ],
+          ),
+          content: Text(
+            'Bạn có chắc muốn đăng xuất tài khoản "$accountLabel" (type.vn)? '
+            'Bạn sẽ cần đăng nhập lại bằng tài khoản thuộc nhóm "${AuthProvider.requiredGroupSlug}" để tiếp tục sử dụng phần mềm.',
+            style: const TextStyle(fontSize: 13, color: AppColors.textMuted, height: 1.45),
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.of(dialogCtx).pop(false),
+              child: const Text('Hủy', style: TextStyle(color: AppColors.textDim)),
+            ),
+            ElevatedButton(
+              key: const ValueKey('confirm_logout_button'),
+              style: ElevatedButton.styleFrom(
+                backgroundColor: AppColors.danger,
+                foregroundColor: Colors.white,
+              ),
+              onPressed: () => Navigator.of(dialogCtx).pop(true),
+              child: const Text('Đăng xuất'),
+            ),
+          ],
+        );
+      },
+    );
+    if (confirmed == true) {
+      await auth.logout();
+    }
+  }
+
+  Widget _buildAccountStrip({bool closeDrawer = false}) {
+    return Builder(
+      builder: (ctx) {
+        final auth = _watchAuthOrNull(ctx);
+        if (auth == null || !auth.isAuthenticated) {
+          return const SizedBox.shrink();
+        }
+        final label = auth.displayLabel.isNotEmpty ? auth.displayLabel : 'Thành viên type.vn';
+        return Container(
+          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+          decoration: const BoxDecoration(
+            border: Border(top: BorderSide(color: AppColors.borderDark, width: 1)),
+          ),
+          child: Row(
+            children: [
+              const Icon(Icons.verified_user_outlined, size: 14, color: AppColors.accent),
+              const SizedBox(width: 7),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Text(
+                      label,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: const TextStyle(
+                        fontSize: 11.5,
+                        fontWeight: FontWeight.w600,
+                        color: AppColors.textWhite,
+                      ),
+                    ),
+                    const Text(
+                      AuthProvider.requiredGroupSlug,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                        fontSize: 9.5,
+                        color: AppColors.accent,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+              IconButton(
+                key: ValueKey(closeDrawer ? 'mobile_logout_button' : 'sidebar_logout_button'),
+                icon: const Icon(Icons.logout_rounded, size: 15, color: AppColors.danger),
+                tooltip: 'Đăng xuất ($label)',
+                style: _sidebarIconStyle(26),
+                constraints: const BoxConstraints.tightFor(width: 26, height: 26),
+                onPressed: () => _confirmLogout(auth, closeDrawer: closeDrawer),
+              ),
+            ],
+          ),
+        );
+      },
+    );
+  }
+
   // =========================================================================
   // DESKTOP LAYOUT (ANIMATED COLLAPSIBLE SIDEBAR: 250px <-> 68px)
   // =========================================================================
-  Widget _buildDesktopLayout() {
+  Widget _buildDesktopLayout({required bool canAccessAdmin}) {
     final isCollapsed = _isSidebarCollapsed;
     final sidebarWidth = isCollapsed ? 68.0 : 270.0;
 
@@ -404,6 +537,9 @@ class _MainNavigationScreenState extends State<MainNavigationScreen> with Widget
                   ),
                 ),
 
+                // 1.3b Verified type.vn account strip (expanded sidebar)
+                if (!isCollapsed) _buildAccountStrip(),
+
                 // 1.4 Footer Navigation & Version
                 Container(
                   padding: EdgeInsets.symmetric(horizontal: isCollapsed ? 6 : 10, vertical: 8),
@@ -437,20 +573,23 @@ class _MainNavigationScreenState extends State<MainNavigationScreen> with Widget
                               constraints: const BoxConstraints.tightFor(width: 32, height: 32),
                               onPressed: () => setState(() => _activeTabKey = 'servers'),
                             ),
-                            const SizedBox(height: 4),
-                            IconButton(
-                              icon: Icon(
-                                _activeTabKey == 'admin'
-                                    ? Icons.admin_panel_settings_rounded
-                                    : Icons.admin_panel_settings_outlined,
-                                size: 18,
-                                color: _activeTabKey == 'admin' ? AppColors.primaryLight : AppColors.textDim,
+                            if (canAccessAdmin) ...[
+                              const SizedBox(height: 4),
+                              IconButton(
+                                key: const ValueKey('nav_admin_collapsed_button'),
+                                icon: Icon(
+                                  _activeTabKey == 'admin'
+                                      ? Icons.admin_panel_settings_rounded
+                                      : Icons.admin_panel_settings_outlined,
+                                  size: 18,
+                                  color: _activeTabKey == 'admin' ? AppColors.primaryLight : AppColors.textDim,
+                                ),
+                                tooltip: 'Quản trị AI.Type',
+                                style: _sidebarIconStyle(32),
+                                constraints: const BoxConstraints.tightFor(width: 32, height: 32),
+                                onPressed: () => setState(() => _activeTabKey = 'admin'),
                               ),
-                              tooltip: 'Quản trị AI.Type',
-                              style: _sidebarIconStyle(32),
-                              constraints: const BoxConstraints.tightFor(width: 32, height: 32),
-                              onPressed: () => setState(() => _activeTabKey = 'admin'),
-                            ),
+                            ],
                             const SizedBox(height: 4),
                             IconButton(
                               icon: Icon(
@@ -462,6 +601,30 @@ class _MainNavigationScreenState extends State<MainNavigationScreen> with Widget
                               style: _sidebarIconStyle(32),
                               constraints: const BoxConstraints.tightFor(width: 32, height: 32),
                               onPressed: () => setState(() => _activeTabKey = 'settings'),
+                            ),
+                            Builder(
+                              builder: (ctx) {
+                                final auth = _watchAuthOrNull(ctx);
+                                if (auth == null || !auth.isAuthenticated) {
+                                  return const SizedBox.shrink();
+                                }
+                                final label = auth.displayLabel.isNotEmpty ? auth.displayLabel : 'type.vn';
+                                return Padding(
+                                  padding: const EdgeInsets.only(top: 4),
+                                  child: IconButton(
+                                    key: const ValueKey('sidebar_collapsed_logout_button'),
+                                    icon: const Icon(
+                                      Icons.logout_rounded,
+                                      size: 17,
+                                      color: AppColors.danger,
+                                    ),
+                                    tooltip: 'Đăng xuất ($label)',
+                                    style: _sidebarIconStyle(32),
+                                    constraints: const BoxConstraints.tightFor(width: 32, height: 32),
+                                    onPressed: () => _confirmLogout(auth),
+                                  ),
+                                );
+                              },
                             ),
                           ],
                         )
@@ -490,20 +653,23 @@ class _MainNavigationScreenState extends State<MainNavigationScreen> with Widget
                               constraints: const BoxConstraints.tightFor(width: 28, height: 28),
                               onPressed: () => setState(() => _activeTabKey = 'servers'),
                             ),
-                            const SizedBox(width: 2),
-                            IconButton(
-                              icon: Icon(
-                                _activeTabKey == 'admin'
-                                    ? Icons.admin_panel_settings_rounded
-                                    : Icons.admin_panel_settings_outlined,
-                                size: 16,
-                                color: _activeTabKey == 'admin' ? AppColors.primaryLight : AppColors.textDim,
+                            if (canAccessAdmin) ...[
+                              const SizedBox(width: 2),
+                              IconButton(
+                                key: const ValueKey('nav_admin_button'),
+                                icon: Icon(
+                                  _activeTabKey == 'admin'
+                                      ? Icons.admin_panel_settings_rounded
+                                      : Icons.admin_panel_settings_outlined,
+                                  size: 16,
+                                  color: _activeTabKey == 'admin' ? AppColors.primaryLight : AppColors.textDim,
+                                ),
+                                tooltip: 'Quản trị AI.Type',
+                                style: _sidebarIconStyle(28),
+                                constraints: const BoxConstraints.tightFor(width: 28, height: 28),
+                                onPressed: () => setState(() => _activeTabKey = 'admin'),
                               ),
-                              tooltip: 'Quản trị AI.Type',
-                              style: _sidebarIconStyle(28),
-                              constraints: const BoxConstraints.tightFor(width: 28, height: 28),
-                              onPressed: () => setState(() => _activeTabKey = 'admin'),
-                            ),
+                            ],
                             const SizedBox(width: 2),
                             IconButton(
                               icon: Icon(
@@ -575,8 +741,11 @@ class _MainNavigationScreenState extends State<MainNavigationScreen> with Widget
           // 2. MAIN ACTIVE VIEW AREA
           Expanded(
             child: IndexedStack(
-              index: _stackIndex,
-              children: _desktopScreens,
+              index: _effectiveStackIndex(canAccessAdmin),
+              children: [
+                ..._desktopScreens,
+                if (canAccessAdmin) _desktopAdminScreen else const SizedBox.shrink(),
+              ],
             ),
           ),
         ],
@@ -587,13 +756,13 @@ class _MainNavigationScreenState extends State<MainNavigationScreen> with Widget
   // =========================================================================
   // MOBILE LAYOUT
   // =========================================================================
-  Widget _buildMobileLayout() {
+  Widget _buildMobileLayout({required bool canAccessAdmin}) {
     final serverProvider = context.watch<ServerProvider>();
     final gateway = context.watch<GatewayProvider>();
     final isLocal = serverProvider.selectedServer == null ||
         serverProvider.selectedServer!.serverIp == '127.0.0.1' ||
         serverProvider.selectedServer!.serverIp == 'localhost';
-    final visibleTabs = _getVisibleTabs(isLocal);
+    final visibleTabs = _getVisibleTabs(isLocal, canAccessAdmin: canAccessAdmin);
     final navIconSize = visibleTabs.length > 5 ? 26.0 : 28.0;
     final navIconGap = visibleTabs.length > 5 ? 2.0 : 4.0;
 
@@ -625,6 +794,7 @@ class _MainNavigationScreenState extends State<MainNavigationScreen> with Widget
                     },
                   ),
                 ),
+                _buildAccountStrip(closeDrawer: true),
                 // Footer Navigation (Trợ lý AI, Máy chủ, Terminal, Quản trị, Cấu hình)
                 Container(
                   padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
@@ -649,6 +819,7 @@ class _MainNavigationScreenState extends State<MainNavigationScreen> with Widget
                               borderRadius: BorderRadius.circular(4),
                             ),
                             child: IconButton(
+                              key: ValueKey('mobile_nav_${tabKey}_button'),
                               icon: Icon(
                                 iconData,
                                 size: 17,
@@ -783,8 +954,11 @@ class _MainNavigationScreenState extends State<MainNavigationScreen> with Widget
                 ),
               Expanded(
                 child: IndexedStack(
-                  index: _stackIndex,
-                  children: _screens,
+                  index: _effectiveStackIndex(canAccessAdmin),
+                  children: [
+                    ..._screens,
+                    if (canAccessAdmin) _mobileAdminScreen else const SizedBox.shrink(),
+                  ],
                 ),
               ),
             ],
