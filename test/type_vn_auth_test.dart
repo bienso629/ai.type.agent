@@ -550,9 +550,9 @@ void main() {
 
       await tester.pump(const Duration(milliseconds: 50));
 
-      // Không được tồn tại bất kỳ nút bypass nào (như "Dùng Native")
+      // Không được tồn tại bất kỳ nút bypass nào (như "Dùng Native") và không hiện dòng gợi ý tên nhóm
       expect(find.textContaining('Dùng Native'), findsNothing);
-      expect(find.textContaining('nhóm-ai-type-agent'), findsOneWidget);
+      expect(find.textContaining('Yêu cầu thành viên nhóm'), findsNothing);
       expect(find.textContaining('PROTECTED_APP'), findsNothing);
 
       // 1. Thử đăng nhập bằng tài khoản KHÔNG thuộc nhóm -> bị chặn ở LoginScreen + hiện banner lỗi
