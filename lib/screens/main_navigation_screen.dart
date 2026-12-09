@@ -6,6 +6,7 @@ import '../../core/services/primary_host_server_service.dart';
 import '../../core/theme/app_theme.dart';
 import '../../core/widgets/app_logo.dart';
 import '../../core/widgets/app_toast.dart';
+import '../../providers/app_update_provider.dart';
 import '../../providers/auth_provider.dart';
 import '../../providers/chat_provider.dart';
 import '../../providers/gateway_provider.dart';
@@ -30,14 +31,30 @@ class _MainNavigationScreenState extends State<MainNavigationScreen> with Widget
   String _activeTabKey = 'chat';
   bool _isSidebarCollapsed = false;
   StreamSubscription<PendingPairingRequest>? _pairingReqSub;
+  Timer? _autoUpdateCheckTimer;
 
   @override
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
     WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
       context.read<ServerProvider>().loadServers();
       context.read<ChatProvider>().loadSessions();
+      final updateProvider = _readUpdateOrNull(context);
+      if (updateProvider != null) {
+        _autoUpdateCheckTimer?.cancel();
+        _autoUpdateCheckTimer = Timer(const Duration(seconds: 3), () {
+          if (!mounted) return;
+          final gw = context.read<GatewayProvider>();
+          unawaited(
+            updateProvider.maybeAutoCheckOnLaunch(
+              isSecondaryMode: gw.isSecondary,
+              gatewayUrl: gw.gatewayUrl,
+            ),
+          );
+        });
+      }
     });
     _pairingReqSub = PrimaryHostServerService.instance.onPairingRequest.listen(_showIncomingPairingDialog);
   }
@@ -46,11 +63,16 @@ class _MainNavigationScreenState extends State<MainNavigationScreen> with Widget
   void didChangeAppLifecycleState(AppLifecycleState state) {
     if (state == AppLifecycleState.resumed && mounted) {
       unawaited(context.read<ChatProvider>().onAppResumed());
+      final updateProvider = _readUpdateOrNull(context);
+      if (updateProvider != null) {
+        unawaited(updateProvider.onAppResumed());
+      }
     }
   }
 
   @override
   void dispose() {
+    _autoUpdateCheckTimer?.cancel();
     WidgetsBinding.instance.removeObserver(this);
     _pairingReqSub?.cancel();
     super.dispose();
@@ -299,6 +321,167 @@ class _MainNavigationScreenState extends State<MainNavigationScreen> with Widget
     } catch (_) {
       return null;
     }
+  }
+
+  AppUpdateProvider? _watchUpdateOrNull(BuildContext ctx) {
+    try {
+      return ctx.watch<AppUpdateProvider>();
+    } catch (_) {
+      return null;
+    }
+  }
+
+  AppUpdateProvider? _readUpdateOrNull(BuildContext ctx) {
+    try {
+      return ctx.read<AppUpdateProvider>();
+    } catch (_) {
+      return null;
+    }
+  }
+
+  Widget _buildAppUpdateBanner(BuildContext ctx) {
+    final updater = _watchUpdateOrNull(ctx);
+    if (updater == null || !updater.shouldShowBanner) {
+      return const SizedBox.shrink();
+    }
+    final release = updater.availableRelease!;
+    final isDownloading = updater.phase == AppUpdatePhase.downloading;
+    final needsPerm = updater.phase == AppUpdatePhase.needsPermission;
+    final isReady = updater.phase == AppUpdatePhase.readyToInstall;
+
+    final accentColor = needsPerm
+        ? AppColors.warning
+        : (isReady ? AppColors.accent : AppColors.accentCyan);
+
+    return Container(
+      key: const ValueKey('app_update_banner'),
+      width: double.infinity,
+      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+      decoration: BoxDecoration(
+        color: accentColor.withValues(alpha: 0.14),
+        border: Border(
+          bottom: BorderSide(color: accentColor.withValues(alpha: 0.45), width: 0.8),
+        ),
+      ),
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Row(
+            children: [
+              Icon(
+                isDownloading
+                    ? Icons.downloading_rounded
+                    : (needsPerm
+                        ? Icons.admin_panel_settings_outlined
+                        : Icons.system_update_alt_rounded),
+                size: 15,
+                color: accentColor,
+              ),
+              const SizedBox(width: 7),
+              Expanded(
+                child: Text(
+                  isDownloading
+                      ? 'Đang tải ${release.displayVersion}: ${updater.downloadProgressLabel}'
+                      : (needsPerm
+                          ? 'Cần bật quyền "Cài đặt ứng dụng không xác định" để cài ${release.displayVersion}'
+                          : (isReady
+                              ? 'Đã tải xong ${release.displayVersion} (đã xác thực SHA-256)'
+                              : 'Có bản cập nhật ${release.displayVersion} (${release.sourceLabel})')),
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(
+                    fontSize: 11.5,
+                    fontWeight: FontWeight.w600,
+                    color: accentColor,
+                  ),
+                ),
+              ),
+              const SizedBox(width: 8),
+              if (isDownloading)
+                TextButton(
+                  style: TextButton.styleFrom(
+                    padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
+                    minimumSize: const Size(0, 26),
+                    tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                  ),
+                  onPressed: updater.cancelDownload,
+                  child: const Text('Hủy', style: TextStyle(fontSize: 11, color: AppColors.danger)),
+                )
+              else if (needsPerm)
+                ElevatedButton(
+                  style: ElevatedButton.styleFrom(
+                    backgroundColor: AppColors.warning,
+                    foregroundColor: Colors.black,
+                    padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 0),
+                    minimumSize: const Size(0, 26),
+                    tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                  ),
+                  onPressed: () async {
+                    await updater.openInstallPermissionSettings();
+                  },
+                  child: const Text('Cấp quyền', style: TextStyle(fontSize: 11, fontWeight: FontWeight.bold)),
+                )
+              else
+                ElevatedButton(
+                  key: const ValueKey('app_update_banner_action_button'),
+                  style: ElevatedButton.styleFrom(
+                    backgroundColor: isReady ? AppColors.accent : AppColors.primary,
+                    foregroundColor: Colors.white,
+                    padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 0),
+                    minimumSize: const Size(0, 26),
+                    tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                  ),
+                  onPressed: () async {
+                    final res = isReady
+                        ? await updater.installReadyUpdate()
+                        : await updater.startDownloadAndInstall();
+                    if (!mounted) return;
+                    if (res.needsPermission) {
+                      AppToast.warning(
+                        context,
+                        'Hãy bật "Cho phép từ nguồn này", sau đó quay lại app để cài ngay.',
+                      );
+                      await updater.openInstallPermissionSettings();
+                    } else if (!res.ok && res.error != null && res.error!.isNotEmpty) {
+                      AppToast.error(context, res.error!);
+                    } else if (res.ok && res.message != null) {
+                      AppToast.success(context, res.message!);
+                    }
+                  },
+                  child: Text(
+                    isReady
+                        ? 'Cài đặt ngay'
+                        : (release.platform == 'ios' ? 'Mở cập nhật' : 'Cập nhật'),
+                    style: const TextStyle(fontSize: 11, fontWeight: FontWeight.bold),
+                  ),
+                ),
+              if (!isDownloading) ...[
+                const SizedBox(width: 4),
+                IconButton(
+                  tooltip: 'Để sau',
+                  style: _sidebarIconStyle(24),
+                  constraints: const BoxConstraints.tightFor(width: 24, height: 24),
+                  icon: const Icon(Icons.close_rounded, size: 14, color: AppColors.textMuted),
+                  onPressed: updater.dismissCurrentUpdateBanner,
+                ),
+              ],
+            ],
+          ),
+          if (isDownloading) ...[
+            const SizedBox(height: 5),
+            ClipRRect(
+              borderRadius: BorderRadius.circular(2),
+              child: LinearProgressIndicator(
+                value: updater.downloadProgress,
+                minHeight: 3,
+                backgroundColor: AppColors.bgDark,
+                valueColor: AlwaysStoppedAnimation<Color>(accentColor),
+              ),
+            ),
+          ],
+        ],
+      ),
+    );
   }
 
   Future<void> _confirmLogout(AuthProvider auth, {bool closeDrawer = false}) async {
@@ -729,7 +912,7 @@ class _MainNavigationScreenState extends State<MainNavigationScreen> with Widget
                                 return const SizedBox.shrink();
                               },
                             ),
-                            const Text('v1.5.10', style: TextStyle(fontFamily: 'monospace', fontSize: 10, color: AppColors.textMuted)),
+                            const Text('v1.5.12', style: TextStyle(fontFamily: 'monospace', fontSize: 10, color: AppColors.textMuted)),
                           ],
                         ),
                 ),
@@ -740,11 +923,18 @@ class _MainNavigationScreenState extends State<MainNavigationScreen> with Widget
 
           // 2. MAIN ACTIVE VIEW AREA
           Expanded(
-            child: IndexedStack(
-              index: _effectiveStackIndex(canAccessAdmin),
+            child: Column(
               children: [
-                ..._desktopScreens,
-                if (canAccessAdmin) _desktopAdminScreen else const SizedBox.shrink(),
+                _buildAppUpdateBanner(context),
+                Expanded(
+                  child: IndexedStack(
+                    index: _effectiveStackIndex(canAccessAdmin),
+                    children: [
+                      ..._desktopScreens,
+                      if (canAccessAdmin) _desktopAdminScreen else const SizedBox.shrink(),
+                    ],
+                  ),
+                ),
               ],
             ),
           ),
@@ -892,7 +1082,7 @@ class _MainNavigationScreenState extends State<MainNavigationScreen> with Widget
                                   ),
                                 ),
                               const Text(
-                                'v1.5.10',
+                                'v1.5.12',
                                 style: TextStyle(fontFamily: 'monospace', fontSize: 10, color: AppColors.textMuted),
                               ),
                             ],
@@ -952,6 +1142,7 @@ class _MainNavigationScreenState extends State<MainNavigationScreen> with Widget
                     ),
                   ),
                 ),
+              _buildAppUpdateBanner(context),
               Expanded(
                 child: IndexedStack(
                   index: _effectiveStackIndex(canAccessAdmin),

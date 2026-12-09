@@ -224,6 +224,7 @@ class RemoteFileDownloadService {
     required ApiService api,
     required String remotePath,
     String? fileName,
+    String? sessionId,
     String? customSaveDirectory,
     void Function(int receivedBytes, int totalBytes, double progress)? onProgress,
     bool Function()? isCancelled,
@@ -231,6 +232,13 @@ class RemoteFileDownloadService {
     final safeName = _sanitizeFileName(fileName?.trim().isNotEmpty == true ? fileName! : p.basename(remotePath));
     final kind = RemoteFsEntry.detectKind(safeName);
     final mimeType = RemoteFsEntry.detectMimeType(safeName);
+    String? downloadError;
+
+    String resolveFailureError() {
+      if (isCancelled?.call() == true) return 'Đã hủy tải xuống.';
+      final detail = (downloadError ?? api.lastDownloadError ?? '').trim();
+      return detail.isNotEmpty ? detail : 'Không thể tải tệp từ App Chính.';
+    }
 
     // 1. Nếu có thư mục lưu tùy chỉnh (hoặc Desktop / iOS) -> stream thẳng tới file đích
     if (customSaveDirectory != null && customSaveDirectory.trim().isNotEmpty) {
@@ -240,13 +248,15 @@ class RemoteFileDownloadService {
       final file = await api.downloadFileToPath(
         remotePath: remotePath,
         savePath: destPath,
+        sessionId: sessionId,
         onProgress: onProgress,
         isCancelled: isCancelled,
+        onError: (msg) => downloadError = msg,
       );
       if (file == null || !file.existsSync()) {
         return RemoteFileSaveResult(
           ok: false,
-          error: isCancelled?.call() == true ? 'Đã hủy tải xuống.' : 'Không thể tải tệp từ App Chính.',
+          error: resolveFailureError(),
         );
       }
       final len = await file.length();
@@ -271,13 +281,15 @@ class RemoteFileDownloadService {
         downloaded = await api.downloadFileToPath(
           remotePath: remotePath,
           savePath: tempFilePath,
+          sessionId: sessionId,
           onProgress: onProgress,
           isCancelled: isCancelled,
+          onError: (msg) => downloadError = msg,
         );
         if (downloaded == null || !downloaded.existsSync()) {
           return RemoteFileSaveResult(
             ok: false,
-            error: isCancelled?.call() == true ? 'Đã hủy tải xuống.' : 'Không thể tải tệp từ App Chính.',
+            error: resolveFailureError(),
           );
         }
         final len = await downloaded.length();
@@ -347,13 +359,15 @@ class RemoteFileDownloadService {
       final file = await api.downloadFileToPath(
         remotePath: remotePath,
         savePath: destPath,
+        sessionId: sessionId,
         onProgress: onProgress,
         isCancelled: isCancelled,
+        onError: (msg) => downloadError = msg,
       );
       if (file == null || !file.existsSync()) {
         return RemoteFileSaveResult(
           ok: false,
-          error: isCancelled?.call() == true ? 'Đã hủy tải xuống.' : 'Không thể tải tệp từ App Chính.',
+          error: resolveFailureError(),
         );
       }
       return RemoteFileSaveResult(
@@ -371,13 +385,15 @@ class RemoteFileDownloadService {
     final file = await api.downloadFileToPath(
       remotePath: remotePath,
       savePath: destPath,
+      sessionId: sessionId,
       onProgress: onProgress,
       isCancelled: isCancelled,
+      onError: (msg) => downloadError = msg,
     );
     if (file == null || !file.existsSync()) {
       return RemoteFileSaveResult(
         ok: false,
-        error: isCancelled?.call() == true ? 'Đã hủy tải xuống.' : 'Không thể tải tệp từ App Chính.',
+        error: resolveFailureError(),
       );
     }
     return RemoteFileSaveResult(

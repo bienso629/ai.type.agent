@@ -16,6 +16,7 @@ Future<RemoteFileSaveResult?> showStreamingDownloadDialog({
   required ApiService apiService,
   required String remotePath,
   String? fileName,
+  String? sessionId,
 }) async {
   final displayName = (fileName != null && fileName.trim().isNotEmpty)
       ? fileName.trim()
@@ -115,7 +116,7 @@ Future<RemoteFileSaveResult?> showStreamingDownloadDialog({
                             : (errorMsg ??
                                 '${RemoteFileDownloadService.formatBytes(received)}'
                                 '${total > 0 ? ' / ${RemoteFileDownloadService.formatBytes(total)}' : ''}'),
-                        maxLines: 2,
+                        maxLines: errorMsg != null ? 4 : 2,
                         overflow: TextOverflow.ellipsis,
                         style: TextStyle(
                           fontSize: 11,
@@ -178,6 +179,7 @@ Future<RemoteFileSaveResult?> showStreamingDownloadDialog({
       api: apiService,
       remotePath: remotePath,
       fileName: displayName,
+      sessionId: sessionId,
       onProgress: (rec, tot, prog) {
         received = rec;
         if (tot > 0) total = tot;
@@ -206,13 +208,18 @@ Future<void> showRemoteImagePreviewDialog({
   required String remotePath,
   required String fileName,
   required bool isSecondaryMode,
+  String? sessionId,
   Uri? remoteUri,
   Map<String, String>? remoteHeaders,
 }) async {
   Uri? effectiveUri = remoteUri;
   Map<String, String>? effectiveHeaders = remoteHeaders;
   if (isSecondaryMode && effectiveUri == null) {
-    final req = await apiService.buildRemoteFileRequest(remotePath, inline: true);
+    final req = await apiService.buildRemoteFileRequest(
+      remotePath,
+      inline: true,
+      sessionId: sessionId,
+    );
     effectiveUri = req?.uri;
     effectiveHeaders = req?.headers;
   }
@@ -266,6 +273,7 @@ Future<void> showRemoteImagePreviewDialog({
                           apiService: apiService,
                           remotePath: remotePath,
                           fileName: fileName,
+                          sessionId: sessionId,
                         ),
                       );
                     },
@@ -1083,12 +1091,14 @@ class RemoteChatDetectedFilesBar extends StatefulWidget {
   final List<String> paths;
   final bool isSecondaryMode;
   final ApiService apiService;
+  final String? sessionId;
 
   const RemoteChatDetectedFilesBar({
     super.key,
     required this.paths,
     required this.isSecondaryMode,
     required this.apiService,
+    this.sessionId,
   });
 
   @override
@@ -1118,7 +1128,9 @@ class _RemoteChatDetectedFilesBarState extends State<RemoteChatDetectedFilesBar>
 
   Uri? _thumbUri(String filePath) {
     if (_remoteBaseOrigin == null) return null;
-    return Uri.parse('$_remoteBaseOrigin?path=${Uri.encodeQueryComponent(filePath)}&inline=1');
+    final cleanSid = (widget.sessionId ?? '').trim();
+    final sidParam = cleanSid.isNotEmpty ? '&session_id=${Uri.encodeQueryComponent(cleanSid)}' : '';
+    return Uri.parse('$_remoteBaseOrigin?path=${Uri.encodeQueryComponent(filePath)}&inline=1$sidParam');
   }
 
   @override
@@ -1162,6 +1174,7 @@ class _RemoteChatDetectedFilesBarState extends State<RemoteChatDetectedFilesBar>
                           remotePath: filePath,
                           fileName: name,
                           isSecondaryMode: widget.isSecondaryMode,
+                          sessionId: widget.sessionId,
                           remoteUri: uri,
                           remoteHeaders: _remoteHeaders,
                         ),
@@ -1173,6 +1186,7 @@ class _RemoteChatDetectedFilesBarState extends State<RemoteChatDetectedFilesBar>
                           apiService: widget.apiService,
                           remotePath: filePath,
                           fileName: name,
+                          sessionId: widget.sessionId,
                         ),
                       );
                     }
@@ -1257,6 +1271,7 @@ class _RemoteChatDetectedFilesBarState extends State<RemoteChatDetectedFilesBar>
                             apiService: widget.apiService,
                             remotePath: filePath,
                             fileName: name,
+                            sessionId: widget.sessionId,
                           ),
                           child: const Padding(
                             padding: EdgeInsets.all(2),

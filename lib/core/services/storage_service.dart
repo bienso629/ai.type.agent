@@ -30,6 +30,11 @@ class StorageService {
   static const String _keyPrimaryHostToken = 'primary_host_token';
   static const String _keyPrimaryHostName = 'primary_host_name';
   static const String _keyPrimarySecondaryWorkspacesRoot = 'primary_secondary_workspaces_root';
+  static const String _keyPrimaryReleasesDir = 'primary_releases_dir';
+  static const String _keyAppUpdateAutoCheck = 'app_update_auto_check';
+  static const String _keyAppUpdateSourceMode = 'app_update_source_mode';
+  static const String _keyAppUpdateOnlineUrl = 'app_update_online_url';
+  static const String _keyAppUpdateDismissedSignature = 'app_update_dismissed_signature';
   static const String _keyPrimaryTunnelMode = 'primary_tunnel_mode';
   static const String _keyPrimaryTunnelNamedToken = 'primary_tunnel_named_token';
   static const String _keyPrimaryTunnelCustomUrl = 'primary_tunnel_custom_url';
@@ -176,6 +181,84 @@ class StorageService {
       await _prefs.remove(_keyPrimarySecondaryWorkspacesRoot);
     } else {
       await _prefs.setString(_keyPrimarySecondaryWorkspacesRoot, clean);
+    }
+  }
+
+  /// Thư mục chứa các gói cài đặt/cập nhật (.apk, .dmg, .deb, .exe, latest_releases.json) trên App Chính.
+  /// Để trống để App Chính tự động dò thư mục `dist/` của dự án.
+  Future<String> getPrimaryReleasesDir() async {
+    await init();
+    return _prefs.getString(_keyPrimaryReleasesDir)?.trim() ?? '';
+  }
+
+  Future<void> setPrimaryReleasesDir(String path) async {
+    await init();
+    final clean = path.trim();
+    if (clean.isEmpty) {
+      await _prefs.remove(_keyPrimaryReleasesDir);
+    } else {
+      await _prefs.setString(_keyPrimaryReleasesDir, clean);
+    }
+  }
+
+  /// Tự động kiểm tra cập nhật ứng dụng khi khởi chạy (OTA đa nền tảng).
+  Future<bool> getAppUpdateAutoCheck() async {
+    await init();
+    return _prefs.getBool(_keyAppUpdateAutoCheck) ?? true;
+  }
+
+  Future<void> setAppUpdateAutoCheck(bool enabled) async {
+    await init();
+    await _prefs.setBool(_keyAppUpdateAutoCheck, enabled);
+  }
+
+  /// Nguồn kiểm tra cập nhật OTA: `hybrid` (Ưu tiên App Chính -> Online), `primary_host`, `online`.
+  Future<String> getAppUpdateSourceMode() async {
+    await init();
+    final raw = _prefs.getString(_keyAppUpdateSourceMode)?.trim().toLowerCase() ?? 'hybrid';
+    if (raw == 'primary_host' || raw == 'online' || raw == 'hybrid') {
+      return raw;
+    }
+    return 'hybrid';
+  }
+
+  Future<void> setAppUpdateSourceMode(String mode) async {
+    await init();
+    final clean = mode.trim().toLowerCase();
+    final valid = (clean == 'primary_host' || clean == 'online' || clean == 'hybrid') ? clean : 'hybrid';
+    await _prefs.setString(_keyAppUpdateSourceMode, valid);
+  }
+
+  /// URL nguồn Online tùy chỉnh (GitHub Releases API hoặc JSON manifest đa nền tảng).
+  /// Để trống để dùng mặc định GitHub Releases của dự án.
+  Future<String> getAppUpdateOnlineUrl() async {
+    await init();
+    return _prefs.getString(_keyAppUpdateOnlineUrl)?.trim() ?? '';
+  }
+
+  Future<void> setAppUpdateOnlineUrl(String url) async {
+    await init();
+    final clean = url.trim();
+    if (clean.isEmpty) {
+      await _prefs.remove(_keyAppUpdateOnlineUrl);
+    } else {
+      await _prefs.setString(_keyAppUpdateOnlineUrl, clean);
+    }
+  }
+
+  /// Chữ ký bản cập nhật người dùng đã bấm "Để sau" để không lặp lại banner cho cùng bản build.
+  Future<String> getAppUpdateDismissedSignature() async {
+    await init();
+    return _prefs.getString(_keyAppUpdateDismissedSignature)?.trim() ?? '';
+  }
+
+  Future<void> setAppUpdateDismissedSignature(String signature) async {
+    await init();
+    final clean = signature.trim();
+    if (clean.isEmpty) {
+      await _prefs.remove(_keyAppUpdateDismissedSignature);
+    } else {
+      await _prefs.setString(_keyAppUpdateDismissedSignature, clean);
     }
   }
 

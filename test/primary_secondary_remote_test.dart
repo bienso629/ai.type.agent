@@ -369,7 +369,7 @@ void main() {
         expect(decoded['ok'], isTrue);
         expect(decoded['role'], 'primary');
         expect(decoded['device_name'], 'Ubuntu Workstation Primary');
-        expect(decoded['app_version'], '1.5.10');
+        expect(decoded['app_version'], '1.5.12');
         expect(decoded['cli_agents_count'], 2);
       } finally {
         client.close();
@@ -384,7 +384,7 @@ void main() {
       final info = await api.getRemoteHostInfo();
       expect(info, isNotNull);
       expect(info!['device_name'], 'Ubuntu Workstation Primary');
-      expect(info['app_version'], '1.5.10');
+      expect(info['app_version'], '1.5.12');
 
       final agents = await api.getRemoteCliAgents();
       expect(agents.length, 2);
@@ -1242,6 +1242,146 @@ void main() {
         'Bỏ qua link web https://example.com/fake.png nhé.',
       );
       expect(extracted, [pngFile.path, mp4File.path, pdfFile.path]);
+    });
+
+    test('App Phụ tải được tệp APK từ phiên chat dự án PC dù bật cô lập thư mục, nhưng vẫn chặn chéo/symlink và trả rõ lỗi HTTP', () async {
+      final workspacesRoot = p.join(tempDir.path, 'scoped_clients_root');
+      primaryHost.updateRuntimeMetadata(secondaryWorkspacesRoot: workspacesRoot);
+
+      // Tạo dự án PC nằm ngoài workspacesRoot + tệp APK đầu ra
+      final pcProjectDir = Directory(p.join(tempDir.path, 'pc_project_agent_coder'))..createSync(recursive: true);
+      final pcDistDir = Directory(p.join(pcProjectDir.path, 'dist'))..createSync(recursive: true);
+      final apkBytes = Uint8List.fromList(List<int>.generate(4096, (i) => (i * 17) % 256));
+      final apkFile = File(p.join(pcDistDir.path, 'ai-type-agent_1.5.10_android.apk'))..writeAsBytesSync(apkBytes);
+
+      // Tạo một thư mục dự án PC khác và một tệp nhạy cảm không thuộc bất kỳ phiên chat nào
+      final otherPcDir = Directory(p.join(tempDir.path, 'other_pc_project'))..createSync(recursive: true);
+      final unrelatedFile = File(p.join(tempDir.path, 'host_secret.txt'))..writeAsStringSync('top secret host file');
+
+      // Tạo 2 phiên chat trực tiếp trên DB của App Chính (giống khi tạo trên PC)
+      final pcSession = await primaryDb.createSession(
+        title: 'Phiên build APK trên PC',
+        workingDir: pcProjectDir.path,
+      );
+      final otherPcSession = await primaryDb.createSession(
+        title: 'Phiên dự án khác trên PC',
+        workingDir: otherPcDir.path,
+      );
+
+      // Tạo 2 thiết bị App Phụ cô lập: phone1 (ws1) và phone2 (ws2)
+      final rawClient = http.Client();
+      try {
+        Map<String, String> headersFor(String id, String name) => {
+              'Authorization': 'Bearer $pairingToken',
+              'X-Client-Id': id,
+              'X-Client-Name': Uri.encodeComponent(name),
+              'X-Client-OS': 'android',
+            };
+
+        final info1 = jsonDecode(utf8.decode(
+          (await rawClient.get(
+            Uri.parse('$baseUrl${ApiConstants.epRemoteInfo}'),
+            headers: headersFor('dev_dl_phone1', 'Phone 1'),
+          ))
+              .bodyBytes,
+        )) as Map<String, dynamic>;
+        final ws1 = info1['client_workspace_dir'] as String;
+
+        final info2 = jsonDecode(utf8.decode(
+          (await rawClient.get(
+            Uri.parse('$baseUrl${ApiConstants.epRemoteInfo}'),
+            headers: headersFor('dev_dl_phone2', 'Phone 2'),
+          ))
+              .bodyBytes,
+        )) as Map<String, dynamic>;
+        final ws2 = info2['client_workspace_dir'] as String;
+
+        final phone2Private = File(p.join(ws2, 'phone2_private.apk'))..writeAsStringSync('phone2 private');
+
+        // Cấu hình ApiService đóng vai App Phụ phone1
+        await StorageService().setClientDeviceId('dev_dl_phone1');
+        final api = ApiService();
+        final saveDir = Directory(p.join(tempDir.path, 'phone1_dl_out'))..createSync(recursive: true);
+
+        // 1. Tải APK từ phiên chat PC CÓ truyền sessionId -> thành công 200
+        final okWithSid = await RemoteFileDownloadService.downloadAndSave(
+          api: api,
+          remotePath: apkFile.path,
+          fileName: 'ai-type-agent_1.5.10_android.apk',
+          sessionId: pcSession.id,
+          customSaveDirectory: saveDir.path,
+        );
+        expect(okWithSid.ok, isTrue);
+        expect(okWithSid.bytes, apkBytes.length);
+        expect(File(okWithSid.savedPath).readAsBytesSync(), orderedEquals(apkBytes));
+
+        // 2. Tương thích bản App Phụ cũ: tải APK từ phiên chat PC KHÔNG truyền sessionId -> vẫn thành công 200
+        final okWithoutSid = await RemoteFileDownloadService.downloadAndSave(
+          api: api,
+          remotePath: apkFile.path,
+          fileName: 'ai-type-agent_legacy.apk',
+          customSaveDirectory: saveDir.path,
+        );
+        expect(okWithoutSid.ok, isTrue);
+        expect(File(okWithoutSid.savedPath).readAsBytesSync(), orderedEquals(apkBytes));
+
+        // 3. Truyền nhầm sessionId của phiên PC khác -> bị chặn HTTP 403 và trả rõ thông báo lỗi
+        final wrongSidRes = await RemoteFileDownloadService.downloadAndSave(
+          api: api,
+          remotePath: apkFile.path,
+          fileName: 'blocked_wrong_sid.apk',
+          sessionId: otherPcSession.id,
+          customSaveDirectory: saveDir.path,
+        );
+        expect(wrongSidRes.ok, isFalse);
+        expect(wrongSidRes.error, contains('HTTP 403'));
+
+        // 4. Tuyệt đối chặn tải chéo tệp từ thư mục cô lập của App Phụ khác (ws2) kể cả có/không có sessionId
+        final crossRes = await RemoteFileDownloadService.downloadAndSave(
+          api: api,
+          remotePath: phone2Private.path,
+          fileName: 'phone2_private.apk',
+          sessionId: pcSession.id,
+          customSaveDirectory: saveDir.path,
+        );
+        expect(crossRes.ok, isFalse);
+        expect(crossRes.error, contains('HTTP 403'));
+        expect(crossRes.error, contains('ngoài thư mục làm việc'));
+
+        // 5. Chặn tệp nhạy cảm trên PC không thuộc bất kỳ phiên chat nào
+        final unrelatedRes = await RemoteFileDownloadService.downloadAndSave(
+          api: api,
+          remotePath: unrelatedFile.path,
+          fileName: 'host_secret.txt',
+          customSaveDirectory: saveDir.path,
+        );
+        expect(unrelatedRes.ok, isFalse);
+        expect(unrelatedRes.error, contains('HTTP 403'));
+
+        // 6. Chặn symlink đặt trong ws1 nhưng trỏ ra tệp nhạy cảm bên ngoài hoặc sang ws2
+        final evilLink = Link(p.join(ws1, 'escape_link.txt'))..createSync(unrelatedFile.path);
+        final symlinkRes = await RemoteFileDownloadService.downloadAndSave(
+          api: api,
+          remotePath: evilLink.path,
+          fileName: 'escape_link.txt',
+          customSaveDirectory: saveDir.path,
+        );
+        expect(symlinkRes.ok, isFalse);
+        expect(symlinkRes.error, contains('HTTP 403'));
+
+        // 7. Tệp không tồn tại bên trong phạm vi hợp lệ -> trả rõ HTTP 404
+        final missingRes = await RemoteFileDownloadService.downloadAndSave(
+          api: api,
+          remotePath: p.join(pcDistDir.path, 'khong_ton_tai.apk'),
+          fileName: 'khong_ton_tai.apk',
+          sessionId: pcSession.id,
+          customSaveDirectory: saveDir.path,
+        );
+        expect(missingRes.ok, isFalse);
+        expect(missingRes.error, contains('HTTP 404'));
+      } finally {
+        rawClient.close();
+      }
     });
 
     test('đồng bộ loading thời gian thực từ App Chính sang App Phụ khi App Chính đang hỏi Agent và cho phép dừng từ xa', () async {

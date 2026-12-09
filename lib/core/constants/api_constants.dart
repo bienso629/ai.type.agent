@@ -7,6 +7,8 @@ class ApiConstants {
   static const String epRemoteInfo = '/api/remote/info';
   static const String epRemoteEvents = '/api/remote/events';
   static const String epRemoteDisconnect = '/api/remote/disconnect';
+  static const String epRemoteAppUpdate = '/api/remote/app_update';
+  static const String epRemoteAppUpdateDownload = '/api/remote/app_update/download';
   static const String epModels = '/api/models';
   static const String epPairRequest = '/api/pair/request';
   static const String epPairStatus = '/api/pair/status';

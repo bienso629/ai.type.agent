@@ -31,6 +31,35 @@ class ApiService {
   final NativeAiService _ai = NativeAiService();
   final NativeSshService _ssh = NativeSshService();
 
+  String? _lastDownloadError;
+  String? get lastDownloadError => _lastDownloadError;
+
+  String _formatDownloadHttpError(int statusCode, String body) {
+    String detail = '';
+    if (body.trim().isNotEmpty) {
+      try {
+        final decoded = jsonDecode(body);
+        if (decoded is Map) {
+          detail = (decoded['error'] ?? decoded['message'] ?? '').toString().trim();
+        }
+      } catch (_) {}
+    }
+    if (detail.isEmpty) {
+      if (statusCode == 401) {
+        detail = 'Phiên kết nối App Chính đã hết hạn hoặc bị thu hồi.';
+      } else if (statusCode == 403) {
+        detail = 'Không có quyền tải tệp này từ App Chính.';
+      } else if (statusCode == 404) {
+        detail = 'Không tìm thấy tệp trên App Chính.';
+      } else {
+        detail = 'App Chính từ chối tải tệp.';
+      }
+    } else if (statusCode == 404 && detail.toLowerCase() == 'file not found') {
+      detail = 'Không tìm thấy tệp trên App Chính.';
+    }
+    return 'HTTP $statusCode: $detail';
+  }
+
   Future<bool> isNativeMode() => _isNativeMode();
 
   Future<bool> _isNativeMode() async {
@@ -101,7 +130,7 @@ class ApiService {
         'role': 'primary',
         'device_name': await _storage.getPrimaryHostName(),
         'os': Platform.operatingSystem,
-        'app_version': '1.5.10',
+        'app_version': '1.5.12',
       };
     }
     try {
@@ -1615,11 +1644,15 @@ class ApiService {
   Future<({Uri uri, Map<String, String> headers})?> buildRemoteFileRequest(
     String remotePath, {
     bool inline = true,
+    String? sessionId,
   }) async {
     if (await _isNativeMode()) return null;
     final baseUrl = await _getBaseUrl();
     if (baseUrl.trim().isEmpty) return null;
-    final query = 'path=${Uri.encodeQueryComponent(remotePath)}${inline ? '&inline=1' : ''}';
+    final cleanSid = (sessionId ?? '').trim();
+    final query = 'path=${Uri.encodeQueryComponent(remotePath)}'
+        '${inline ? '&inline=1' : ''}'
+        '${cleanSid.isNotEmpty ? '&session_id=${Uri.encodeQueryComponent(cleanSid)}' : ''}';
     return (
       uri: Uri.parse('$baseUrl${ApiConstants.epFsDownload}?$query'),
       headers: await _getHeaders(),
@@ -1735,9 +1768,17 @@ class ApiService {
   Future<File?> downloadFileToPath({
     required String remotePath,
     required String savePath,
+    String? sessionId,
     void Function(int receivedBytes, int totalBytes, double progress)? onProgress,
     bool Function()? isCancelled,
+    void Function(String errorMessage)? onError,
   }) async {
+    _lastDownloadError = null;
+    void reportError(String msg) {
+      _lastDownloadError = msg;
+      onError?.call(msg);
+    }
+
     if (await _isNativeMode()) {
       final localSrc = File(remotePath);
       if (localSrc.existsSync()) {
@@ -1762,18 +1803,22 @@ class ApiService {
           await sink.flush();
           await sink.close();
           return destFile;
-        } catch (_) {
+        } catch (e) {
           await sink.close();
           if (destFile.existsSync()) {
             try {
               await destFile.delete();
             } catch (_) {}
           }
+          reportError('Lỗi đọc/ghi tệp cục bộ: $e');
           return null;
         }
       }
       final bytes = await _ssh.downloadFile(remotePath: remotePath, onProgress: onProgress);
-      if (bytes == null) return null;
+      if (bytes == null) {
+        reportError('Không tìm thấy tệp cục bộ hoặc lỗi tải qua SSH.');
+        return null;
+      }
       final destFile = File(savePath);
       if (!destFile.parent.existsSync()) {
         destFile.parent.createSync(recursive: true);
@@ -1787,18 +1832,23 @@ class ApiService {
     IOSink? sink;
     final destFile = File(savePath);
     try {
+      final cleanSid = (sessionId ?? '').trim();
+      final query = 'path=${Uri.encodeQueryComponent(remotePath)}'
+          '${cleanSid.isNotEmpty ? '&session_id=${Uri.encodeQueryComponent(cleanSid)}' : ''}';
       final request = http.Request(
         'GET',
-        Uri.parse('$baseUrl${ApiConstants.epFsDownload}?path=${Uri.encodeQueryComponent(remotePath)}'),
+        Uri.parse('$baseUrl${ApiConstants.epFsDownload}?$query'),
       );
       request.headers.addAll(await _getHeaders());
 
-      final streamed = await dlClient.send(request).timeout(const Duration(seconds: 20));
+      final streamed = await dlClient.send(request).timeout(const Duration(seconds: 30));
       if (streamed.statusCode != 200 && streamed.statusCode != 206) {
+        String body = '';
         try {
-          final body = await streamed.stream.bytesToString();
+          body = await streamed.stream.bytesToString();
           _checkRevokedPayload(streamed.statusCode, body);
         } catch (_) {}
+        reportError(_formatDownloadHttpError(streamed.statusCode, body));
         return null;
       }
 
@@ -1832,13 +1882,16 @@ class ApiService {
       sink = null;
       onProgress?.call(received, total > 0 ? total : received, 1.0);
       return destFile;
-    } catch (_) {
+    } catch (e) {
       try {
         await sink?.close();
       } catch (_) {}
       try {
         if (destFile.existsSync()) await destFile.delete();
       } catch (_) {}
+      if (isCancelled?.call() != true) {
+        reportError('Lỗi kết nối khi tải tệp từ App Chính: $e');
+      }
       return null;
     } finally {
       dlClient.close();
@@ -1847,8 +1900,10 @@ class ApiService {
 
   Future<Uint8List?> downloadFile({
     required String remotePath,
+    String? sessionId,
     void Function(int receivedBytes, int totalBytes, double progress)? onProgress,
   }) async {
+    _lastDownloadError = null;
     if (await _isNativeMode()) {
       return await _ssh.downloadFile(
         remotePath: remotePath,
@@ -1858,17 +1913,22 @@ class ApiService {
     final baseUrl = await _getBaseUrl();
     final dlClient = http.Client();
     try {
+      final cleanSid = (sessionId ?? '').trim();
+      final query = 'path=${Uri.encodeQueryComponent(remotePath)}'
+          '${cleanSid.isNotEmpty ? '&session_id=${Uri.encodeQueryComponent(cleanSid)}' : ''}';
       final request = http.Request(
         'GET',
-        Uri.parse('$baseUrl${ApiConstants.epFsDownload}?path=${Uri.encodeQueryComponent(remotePath)}'),
+        Uri.parse('$baseUrl${ApiConstants.epFsDownload}?$query'),
       );
       request.headers.addAll(await _getHeaders());
-      final streamed = await dlClient.send(request).timeout(const Duration(seconds: 20));
+      final streamed = await dlClient.send(request).timeout(const Duration(seconds: 30));
       if (streamed.statusCode != 200) {
+        String body = '';
         try {
-          final body = await streamed.stream.bytesToString();
+          body = await streamed.stream.bytesToString();
           _checkRevokedPayload(streamed.statusCode, body);
         } catch (_) {}
+        _lastDownloadError = _formatDownloadHttpError(streamed.statusCode, body);
         return null;
       }
       final total = streamed.contentLength ?? 0;
@@ -1881,7 +1941,8 @@ class ApiService {
       }
       onProgress?.call(received, total > 0 ? total : received, 1.0);
       return builder.takeBytes();
-    } catch (_) {
+    } catch (e) {
+      _lastDownloadError = 'Lỗi kết nối khi tải tệp từ App Chính: $e';
       return null;
     } finally {
       dlClient.close();

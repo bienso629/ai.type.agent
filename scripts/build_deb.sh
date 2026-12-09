@@ -123,5 +123,58 @@ echo "5. Tao ban dong goi nen .tar.gz (Portable)..."
 TAR_OUTPUT="$DIST_DIR/${PKG_NAME}_${VERSION}_linux_x64.tar.gz"
 tar -czf "$TAR_OUTPUT" -C "$BUNDLE_DIR" .
 
+DEB_BASENAME="$(basename "$DEB_OUTPUT")"
+DEB_SHA256="$(sha256sum "$DEB_OUTPUT" | awk '{print $1}')"
+DEB_SIZE="$(stat -c%s "$DEB_OUTPUT" 2>/dev/null || wc -c < "$DEB_OUTPUT" | tr -d ' ')"
+BUILD_NUMBER="${BUILD_NUMBER:-$(( $(date +%s) / 10 ))}"
+UPDATED_AT="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+(cd "$DIST_DIR" && sha256sum "$DEB_BASENAME" > "${DEB_BASENAME}.sha256")
+
+if command -v python3 >/dev/null 2>&1; then
+    MANIFEST_PATH="$DIST_DIR/latest_releases.json" \
+    REL_PLATFORM="linux" \
+    REL_VERSION="$VERSION" \
+    REL_BUILD_NUMBER="$BUILD_NUMBER" \
+    REL_FILE_NAME="$DEB_BASENAME" \
+    REL_SIZE="$DEB_SIZE" \
+    REL_SHA256="$DEB_SHA256" \
+    REL_UPDATED_AT="$UPDATED_AT" \
+    python3 - <<'PY'
+import json, os
+
+manifest_path = os.environ["MANIFEST_PATH"]
+data = {"schema_version": 1, "platforms": {}}
+if os.path.isfile(manifest_path):
+    try:
+        with open(manifest_path, "r", encoding="utf-8") as f:
+            loaded = json.load(f)
+            if isinstance(loaded, dict):
+                data.update(loaded)
+    except Exception:
+        pass
+
+platforms = data.get("platforms")
+if not isinstance(platforms, dict):
+    platforms = {}
+    data["platforms"] = platforms
+
+platforms[os.environ["REL_PLATFORM"]] = {
+    "platform": os.environ["REL_PLATFORM"],
+    "version_name": os.environ["REL_VERSION"],
+    "version_code": int(os.environ["REL_BUILD_NUMBER"]),
+    "file_name": os.environ["REL_FILE_NAME"],
+    "size": int(os.environ["REL_SIZE"]),
+    "sha256": os.environ["REL_SHA256"],
+    "updated_at": os.environ["REL_UPDATED_AT"],
+}
+data["schema_version"] = 1
+data["updated_at"] = os.environ["REL_UPDATED_AT"]
+
+with open(manifest_path, "w", encoding="utf-8") as f:
+    json.dump(data, f, ensure_ascii=False, indent=2)
+    f.write("\n")
+PY
+fi
+
 echo "=== HOAN TAT DONG GOI FILE CAI DAT ==="
 ls -lh "$DIST_DIR"

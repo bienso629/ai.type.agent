@@ -712,11 +712,13 @@ class _ChatScreenState extends State<ChatScreen> {
 
   Future<void> _downloadAttachment(AttachmentItem att) async {
     final remotePath = att.remotePath ?? '/opt/ai_agent/uploads/${att.name}';
+    final currentSid = context.read<ChatProvider>().currentSession?.id;
     await showStreamingDownloadDialog(
       context: context,
       apiService: _api,
       remotePath: remotePath,
       fileName: att.name,
+      sessionId: currentSid,
     );
   }
 
@@ -2256,10 +2258,13 @@ class _ChatScreenState extends State<ChatScreen> {
                                 msg.cleanContent,
                               );
                               if (detected.isEmpty) return const SizedBox.shrink();
+                              final effectiveSessionId =
+                                  msg.sessionId.trim().isNotEmpty ? msg.sessionId : chat.currentSession?.id;
                               return RemoteChatDetectedFilesBar(
                                 paths: detected,
                                 isSecondaryMode: true,
                                 apiService: _api,
+                                sessionId: effectiveSessionId,
                               );
                             },
                           ),

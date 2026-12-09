@@ -4,13 +4,16 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:provider/provider.dart';
 import '../../core/services/api_service.dart';
+import '../../core/services/app_update_service.dart';
 import '../../core/services/native_ai_service.dart';
 import '../../core/services/primary_host_server_service.dart';
+import '../../core/services/remote_file_download_service.dart';
 import '../../core/services/remote_tunnel_service.dart';
 import '../../core/services/storage_service.dart';
 import '../../core/theme/app_theme.dart';
 import '../../core/widgets/app_toast.dart';
 import '../../core/widgets/pairing_qr_widget.dart';
+import '../../providers/app_update_provider.dart';
 import '../../providers/chat_provider.dart';
 import '../../providers/gateway_provider.dart';
 import '../../providers/server_provider.dart';
@@ -38,6 +41,8 @@ class _SettingsScreenState extends State<SettingsScreen> {
   final TextEditingController _hostNameCtrl = TextEditingController();
   final TextEditingController _hostPortCtrl = TextEditingController(text: '8765');
   final TextEditingController _hostWorkspacesRootCtrl = TextEditingController();
+  final TextEditingController _hostReleasesDirCtrl = TextEditingController();
+  final TextEditingController _updateOnlineUrlCtrl = TextEditingController();
   final TextEditingController _tunnelNamedTokenCtrl = TextEditingController();
   final TextEditingController _tunnelCustomUrlCtrl = TextEditingController();
   final TextEditingController _remoteUrlCtrl = TextEditingController();
@@ -49,6 +54,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
   bool _showManualRemoteConnect = false;
   String _manualConnectMode = 'paste'; // 'paste' | 'fields'
   bool _remoteControllersSeeded = false;
+  bool _updateUrlSeeded = false;
   bool _isApplyingRemote = false;
 
   String _selectedTab = 'proxy'; // 'proxy' | 'google_studio'
@@ -84,6 +90,8 @@ class _SettingsScreenState extends State<SettingsScreen> {
     _hostNameCtrl.dispose();
     _hostPortCtrl.dispose();
     _hostWorkspacesRootCtrl.dispose();
+    _hostReleasesDirCtrl.dispose();
+    _updateOnlineUrlCtrl.dispose();
     _tunnelNamedTokenCtrl.dispose();
     _tunnelCustomUrlCtrl.dispose();
     _remoteUrlCtrl.dispose();
@@ -101,6 +109,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
     _hostNameCtrl.text = gateway.primaryHostName;
     _hostPortCtrl.text = gateway.primaryHostPort.toString();
     _hostWorkspacesRootCtrl.text = gateway.secondaryWorkspacesRoot;
+    _hostReleasesDirCtrl.text = gateway.primaryReleasesDir;
     _tunnelNamedTokenCtrl.text = gateway.tunnelNamedToken;
     _tunnelCustomUrlCtrl.text = gateway.tunnelCustomUrl;
     _remoteUrlCtrl.text = gateway.gatewayUrl;
@@ -152,13 +161,46 @@ class _SettingsScreenState extends State<SettingsScreen> {
       port: parsedPort,
       deviceName: _hostNameCtrl.text.trim(),
       secondaryWorkspacesRoot: _hostWorkspacesRootCtrl.text.trim(),
+      releasesDir: _hostReleasesDirCtrl.text.trim(),
     );
     if (!mounted) return;
     _hostWorkspacesRootCtrl.text = gateway.secondaryWorkspacesRoot;
+    _hostReleasesDirCtrl.text = gateway.primaryReleasesDir;
     if (ok) {
       AppToast.success(context, 'Đã cập nhật cấu hình máy chủ App Chính (cổng $parsedPort).');
     } else {
       AppToast.error(context, gateway.hostErrorMessage.isNotEmpty ? gateway.hostErrorMessage : 'Không thể mở cổng $parsedPort.');
+    }
+  }
+
+  Future<void> _pickPrimaryReleasesDir() async {
+    try {
+      final selected = await FilePicker.platform.getDirectoryPath(
+        dialogTitle: 'Chọn thư mục chứa gói cập nhật OTA (.apk, .dmg, .deb, latest_releases.json)',
+        initialDirectory: _hostReleasesDirCtrl.text.trim().isNotEmpty
+            ? _hostReleasesDirCtrl.text.trim()
+            : null,
+      );
+      if (selected == null || selected.trim().isEmpty || !mounted) return;
+      final clean = selected.trim();
+      setState(() {
+        _hostReleasesDirCtrl.text = clean;
+      });
+      final gateway = context.read<GatewayProvider>();
+      await gateway.updatePrimaryHostSettings(releasesDir: clean);
+      if (!mounted) return;
+      AppToast.success(context, 'Đã đặt thư mục phân phối gói cập nhật OTA: $clean');
+    } catch (e) {
+      if (!mounted) return;
+      AppToast.error(context, 'Không thể mở trình chọn thư mục: $e');
+    }
+  }
+
+  AppUpdateProvider? _watchUpdaterOrNull(BuildContext ctx) {
+    try {
+      return ctx.watch<AppUpdateProvider>();
+    } catch (_) {
+      return null;
     }
   }
 
@@ -550,7 +592,12 @@ class _SettingsScreenState extends State<SettingsScreen> {
   Widget build(BuildContext context) {
     final serverProvider = context.watch<ServerProvider>();
     final gateway = context.watch<GatewayProvider>();
+    final updater = _watchUpdaterOrNull(context);
     _syncRemoteControllersIfNeeded(gateway);
+    if (updater != null && !_updateUrlSeeded) {
+      _updateUrlSeeded = true;
+      _updateOnlineUrlCtrl.text = updater.onlineUrl;
+    }
 
     return Scaffold(
       backgroundColor: AppColors.bgDark,
@@ -699,7 +746,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                   ),
                   _buildInfoBox(
                     'Phiên Bản Ứng Dụng',
-                    'AI Type Agent v1.5.10',
+                    'AI Type Agent v1.5.12',
                     tooltip: 'Phiên bản AI Type Agent Client',
                   ),
                 ];
@@ -1363,6 +1410,15 @@ class _SettingsScreenState extends State<SettingsScreen> {
                           ],
                         ),
                       ),
+                      if (updater != null) ...[
+                        SizedBox(height: isCompactMobile ? 14 : 20),
+                        _buildAppUpdateCard(
+                          updater: updater,
+                          gateway: gateway,
+                          isCompactMobile: isCompactMobile,
+                          cardPadding: cardPadding,
+                        ),
+                      ],
                     ],
                   ),
                 );
@@ -3765,6 +3821,595 @@ class _SettingsScreenState extends State<SettingsScreen> {
             color: isSelected ? AppColors.primaryLight : AppColors.textWhite,
           ),
         ),
+      ),
+    );
+  }
+
+  Widget _buildAppUpdateCard({
+    required AppUpdateProvider updater,
+    required GatewayProvider gateway,
+    required bool isCompactMobile,
+    required double cardPadding,
+  }) {
+    final installed = updater.installed;
+    final release = updater.availableRelease;
+    final hasUpdate = updater.hasUpdate;
+    final isChecking = updater.isChecking;
+    final isDownloading = updater.isDownloading;
+    final isReady = updater.hasReadyDownloadedFile;
+    final needsPerm = updater.phase == AppUpdatePhase.needsPermission;
+
+    final badgeColor = hasUpdate
+        ? (needsPerm ? AppColors.warning : AppColors.accentCyan)
+        : (updater.phase == AppUpdatePhase.error ? AppColors.danger : AppColors.accent);
+    final badgeText = isDownloading
+        ? 'Đang tải...'
+        : (hasUpdate
+            ? (isReady ? 'Sẵn sàng cài đặt' : 'Có bản mới')
+            : (updater.phase == AppUpdatePhase.upToDate
+                ? 'Đã mới nhất'
+                : AppUpdateService.platformDisplayLabel(installed.platform)));
+
+    Widget buildSourceChip(AppUpdateSourceMode mode, String shortLabel) {
+      final selected = updater.sourceMode == mode;
+      return InkWell(
+        key: ValueKey('update_source_${AppUpdateService.serializeSourceMode(mode)}'),
+        borderRadius: BorderRadius.circular(4),
+        onTap: isDownloading ? null : () => updater.setSourceMode(mode),
+        child: Container(
+          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+          decoration: BoxDecoration(
+            color: selected ? AppColors.primary.withValues(alpha: 0.24) : AppColors.inputBg,
+            borderRadius: BorderRadius.circular(4),
+            border: Border.all(
+              color: selected ? AppColors.primaryLight : AppColors.borderDark,
+              width: selected ? 1.1 : 0.8,
+            ),
+          ),
+          child: Text(
+            shortLabel,
+            style: TextStyle(
+              fontSize: 11.5,
+              fontWeight: selected ? FontWeight.bold : FontWeight.w500,
+              color: selected ? AppColors.accentCyan : AppColors.textBody,
+            ),
+          ),
+        ),
+      );
+    }
+
+    return Container(
+      key: const ValueKey('app_update_settings_card'),
+      padding: EdgeInsets.all(cardPadding),
+      decoration: BoxDecoration(
+        color: AppColors.cardBg,
+        borderRadius: BorderRadius.circular(4),
+        border: Border.all(
+          color: hasUpdate ? AppColors.accentCyan.withValues(alpha: 0.5) : AppColors.borderDark,
+        ),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              const Icon(Icons.system_update_alt_rounded, size: 18, color: AppColors.accentCyan),
+              const SizedBox(width: 8),
+              const Expanded(
+                child: Text(
+                  '3. Cập Nhật Ứng Dụng (OTA Đa Nền Tảng)',
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(fontSize: 13.5, fontWeight: FontWeight.bold),
+                ),
+              ),
+              Container(
+                padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
+                decoration: BoxDecoration(
+                  color: badgeColor.withValues(alpha: 0.16),
+                  borderRadius: BorderRadius.circular(4),
+                  border: Border.all(color: badgeColor.withValues(alpha: 0.45), width: 0.8),
+                ),
+                child: Text(
+                  badgeText,
+                  style: TextStyle(fontSize: 10.5, fontWeight: FontWeight.bold, color: badgeColor),
+                ),
+              ),
+            ],
+          ),
+          const Divider(height: 20),
+
+          // Phiên bản đang cài & Công tắc tự kiểm tra
+          Container(
+            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 9),
+            decoration: BoxDecoration(
+              color: AppColors.inputBg,
+              borderRadius: BorderRadius.circular(4),
+              border: Border.all(color: AppColors.borderDark),
+            ),
+            child: Row(
+              children: [
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        'Bản đang cài: ${installed.displayLabel} • ${AppUpdateService.platformDisplayLabel(installed.platform)}',
+                        style: const TextStyle(fontSize: 12, fontWeight: FontWeight.bold, color: AppColors.textWhite),
+                      ),
+                      const SizedBox(height: 2),
+                      Text(
+                        Platform.isAndroid
+                            ? 'Tự động kiểm tra bản APK mới khi mở app, đối chiếu SHA-256 và mở cài đè trực tiếp không mất dữ liệu.'
+                            : 'Hỗ trợ kiểm tra & tải gói cập nhật đa nền tảng (Android, macOS, iOS, Linux, Windows).',
+                        style: const TextStyle(fontSize: 11, color: AppColors.textMuted),
+                      ),
+                    ],
+                  ),
+                ),
+                const SizedBox(width: 8),
+                Switch(
+                  key: const ValueKey('app_update_auto_check_switch'),
+                  value: updater.autoCheckEnabled,
+                  activeThumbColor: AppColors.accent,
+                  onChanged: (val) => updater.setAutoCheckEnabled(val),
+                ),
+              ],
+            ),
+          ),
+          const SizedBox(height: 12),
+
+          // Bộ chọn nguồn kiểm tra (Phương án 3 - Hybrid)
+          const Text(
+            'Nguồn ưu tiên kiểm tra cập nhật',
+            style: TextStyle(fontSize: 11.5, color: AppColors.textDim),
+          ),
+          const SizedBox(height: 6),
+          Wrap(
+            spacing: 8,
+            runSpacing: 8,
+            children: [
+              buildSourceChip(AppUpdateSourceMode.hybrid, 'Kết hợp (App Chính -> Online)'),
+              buildSourceChip(AppUpdateSourceMode.primaryHostOnly, 'Chỉ App Chính (PC)'),
+              buildSourceChip(AppUpdateSourceMode.onlineOnly, 'Chỉ Online (GitHub / Server)'),
+            ],
+          ),
+          const SizedBox(height: 12),
+
+          if (gateway.isPrimary) ...[
+            if (isCompactMobile) ...[
+              _buildLabeledField(
+                label: 'Thư mục phân phối gói cập nhật từ App Chính (tùy chọn)',
+                child: TextField(
+                  key: const ValueKey('primary_releases_dir_input'),
+                  controller: _hostReleasesDirCtrl,
+                  maxLines: 1,
+                  textAlignVertical: TextAlignVertical.center,
+                  style: const TextStyle(fontSize: 11.5, fontFamily: 'monospace'),
+                  decoration: const InputDecoration(
+                    hintText: 'Để trống để tự nhận thư mục dist/ của dự án',
+                    prefixIcon: Icon(Icons.folder_zip_outlined, size: 16),
+                    isDense: true,
+                    contentPadding: EdgeInsets.symmetric(horizontal: 10, vertical: 0),
+                    constraints: BoxConstraints(minHeight: 34, maxHeight: 34),
+                    prefixIconConstraints: BoxConstraints(minWidth: 34, minHeight: 34),
+                  ),
+                ),
+              ),
+              const SizedBox(height: 8),
+              Row(
+                children: [
+                  Expanded(
+                    child: OutlinedButton.icon(
+                      key: const ValueKey('pick_primary_releases_dir_button'),
+                      style: OutlinedButton.styleFrom(
+                        minimumSize: const Size(0, 32),
+                        fixedSize: const Size.fromHeight(32),
+                        tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                        side: const BorderSide(color: AppColors.borderLight),
+                        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 0),
+                      ),
+                      icon: const Icon(Icons.folder_open_rounded, size: 14, color: AppColors.accentCyan),
+                      label: const Text('Chọn thư mục dist', style: TextStyle(fontSize: 11.5, color: AppColors.textBody)),
+                      onPressed: _pickPrimaryReleasesDir,
+                    ),
+                  ),
+                  const SizedBox(width: 8),
+                  ElevatedButton(
+                    style: ElevatedButton.styleFrom(
+                      backgroundColor: AppColors.primary,
+                      minimumSize: const Size(0, 32),
+                      fixedSize: const Size.fromHeight(32),
+                      tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 0),
+                    ),
+                    onPressed: _applyPrimaryHostSettings,
+                    child: const Text('Lưu', style: TextStyle(fontSize: 11.5, fontWeight: FontWeight.bold)),
+                  ),
+                ],
+              ),
+            ] else
+              Row(
+                crossAxisAlignment: CrossAxisAlignment.end,
+                children: [
+                  Expanded(
+                    child: _buildLabeledField(
+                      label: 'Thư mục phân phối gói cập nhật từ App Chính (tùy chọn)',
+                      child: TextField(
+                        key: const ValueKey('primary_releases_dir_input'),
+                        controller: _hostReleasesDirCtrl,
+                        maxLines: 1,
+                        textAlignVertical: TextAlignVertical.center,
+                        style: const TextStyle(fontSize: 11.5, fontFamily: 'monospace'),
+                        decoration: const InputDecoration(
+                          hintText: 'Để trống để tự nhận thư mục dist/ chứa APK / macOS / Linux',
+                          prefixIcon: Icon(Icons.folder_zip_outlined, size: 16),
+                          isDense: true,
+                          contentPadding: EdgeInsets.symmetric(horizontal: 10, vertical: 0),
+                          constraints: BoxConstraints(minHeight: 34, maxHeight: 34),
+                          prefixIconConstraints: BoxConstraints(minWidth: 34, minHeight: 34),
+                        ),
+                      ),
+                    ),
+                  ),
+                  const SizedBox(width: 8),
+                  OutlinedButton.icon(
+                    key: const ValueKey('pick_primary_releases_dir_button'),
+                    style: OutlinedButton.styleFrom(
+                      minimumSize: const Size(0, 34),
+                      fixedSize: const Size.fromHeight(34),
+                      tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                      side: const BorderSide(color: AppColors.borderLight),
+                      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 0),
+                    ),
+                    icon: const Icon(Icons.folder_open_rounded, size: 15, color: AppColors.accentCyan),
+                    label: const Text('Chọn thư mục', style: TextStyle(fontSize: 12, color: AppColors.textBody)),
+                    onPressed: _pickPrimaryReleasesDir,
+                  ),
+                  const SizedBox(width: 8),
+                  ElevatedButton(
+                    style: ElevatedButton.styleFrom(
+                      backgroundColor: AppColors.primary,
+                      minimumSize: const Size(0, 34),
+                      fixedSize: const Size.fromHeight(34),
+                      tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 0),
+                    ),
+                    onPressed: _applyPrimaryHostSettings,
+                    child: const Text('Lưu', style: TextStyle(fontSize: 12, fontWeight: FontWeight.bold)),
+                  ),
+                ],
+              ),
+            const SizedBox(height: 4),
+            const Text(
+              'Khi App Phụ (Android, macOS, Linux...) kiểm tra cập nhật ở chế độ Kết hợp, App Chính sẽ phát trực tiếp gói mới nhất trong thư mục này (ưu tiên latest_releases.json).',
+              style: TextStyle(fontSize: 10.5, color: AppColors.textMuted, height: 1.35),
+            ),
+            const SizedBox(height: 12),
+          ],
+
+          // URL nguồn Online (GitHub Releases hoặc JSON Manifest tùy chỉnh)
+          if (isCompactMobile) ...[
+            _buildLabeledField(
+              label: 'Nguồn Online (GitHub Releases API hoặc URL JSON Manifest)',
+              child: TextField(
+                key: const ValueKey('app_update_online_url_input'),
+                controller: _updateOnlineUrlCtrl,
+                maxLines: 1,
+                textAlignVertical: TextAlignVertical.center,
+                style: const TextStyle(fontSize: 11.5, fontFamily: 'monospace'),
+                decoration: const InputDecoration(
+                  hintText: AppUpdateService.defaultOnlineReleasesUrl,
+                  prefixIcon: Icon(Icons.cloud_download_outlined, size: 16),
+                  isDense: true,
+                  contentPadding: EdgeInsets.symmetric(horizontal: 10, vertical: 0),
+                  constraints: BoxConstraints(minHeight: 34, maxHeight: 34),
+                  prefixIconConstraints: BoxConstraints(minWidth: 34, minHeight: 34),
+                ),
+              ),
+            ),
+            const SizedBox(height: 8),
+            Row(
+              children: [
+                Expanded(
+                  child: OutlinedButton(
+                    style: OutlinedButton.styleFrom(
+                      minimumSize: const Size(0, 32),
+                      fixedSize: const Size.fromHeight(32),
+                      tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                      side: const BorderSide(color: AppColors.borderLight),
+                    ),
+                    onPressed: () async {
+                      _updateOnlineUrlCtrl.clear();
+                      await updater.setOnlineUrl('');
+                      if (!mounted) return;
+                      AppToast.info(context, 'Đã đặt lại nguồn Online mặc định (GitHub Releases).');
+                    },
+                    child: const Text('Mặc định', style: TextStyle(fontSize: 11.5, color: AppColors.textBody)),
+                  ),
+                ),
+                const SizedBox(width: 8),
+                ElevatedButton(
+                  style: ElevatedButton.styleFrom(
+                    backgroundColor: AppColors.primary,
+                    minimumSize: const Size(0, 32),
+                    fixedSize: const Size.fromHeight(32),
+                    tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                  ),
+                  onPressed: () async {
+                    await updater.setOnlineUrl(_updateOnlineUrlCtrl.text.trim());
+                    if (!mounted) return;
+                    AppToast.success(context, 'Đã lưu URL nguồn cập nhật Online.');
+                  },
+                  child: const Text('Lưu URL', style: TextStyle(fontSize: 11.5, fontWeight: FontWeight.bold)),
+                ),
+              ],
+            ),
+          ] else
+            Row(
+              crossAxisAlignment: CrossAxisAlignment.end,
+              children: [
+                Expanded(
+                  child: _buildLabeledField(
+                    label: 'Nguồn Online (GitHub Releases API hoặc URL JSON Manifest)',
+                    child: TextField(
+                      key: const ValueKey('app_update_online_url_input'),
+                      controller: _updateOnlineUrlCtrl,
+                      maxLines: 1,
+                      textAlignVertical: TextAlignVertical.center,
+                      style: const TextStyle(fontSize: 11.5, fontFamily: 'monospace'),
+                      decoration: const InputDecoration(
+                        hintText: AppUpdateService.defaultOnlineReleasesUrl,
+                        prefixIcon: Icon(Icons.cloud_download_outlined, size: 16),
+                        isDense: true,
+                        contentPadding: EdgeInsets.symmetric(horizontal: 10, vertical: 0),
+                        constraints: BoxConstraints(minHeight: 34, maxHeight: 34),
+                        prefixIconConstraints: BoxConstraints(minWidth: 34, minHeight: 34),
+                      ),
+                    ),
+                  ),
+                ),
+                const SizedBox(width: 8),
+                OutlinedButton(
+                  style: OutlinedButton.styleFrom(
+                    minimumSize: const Size(0, 34),
+                    fixedSize: const Size.fromHeight(34),
+                    tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                    side: const BorderSide(color: AppColors.borderLight),
+                    padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 0),
+                  ),
+                  onPressed: () async {
+                    _updateOnlineUrlCtrl.clear();
+                    await updater.setOnlineUrl('');
+                    if (!mounted) return;
+                    AppToast.info(context, 'Đã đặt lại nguồn Online mặc định (GitHub Releases).');
+                  },
+                  child: const Text('Mặc định', style: TextStyle(fontSize: 12, color: AppColors.textBody)),
+                ),
+                const SizedBox(width: 8),
+                ElevatedButton(
+                  style: ElevatedButton.styleFrom(
+                    backgroundColor: AppColors.primary,
+                    minimumSize: const Size(0, 34),
+                    fixedSize: const Size.fromHeight(34),
+                    tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                    padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 0),
+                  ),
+                  onPressed: () async {
+                    await updater.setOnlineUrl(_updateOnlineUrlCtrl.text.trim());
+                    if (!mounted) return;
+                    AppToast.success(context, 'Đã lưu URL nguồn cập nhật Online.');
+                  },
+                  child: const Text('Lưu URL', style: TextStyle(fontSize: 12, fontWeight: FontWeight.bold)),
+                ),
+              ],
+            ),
+          const SizedBox(height: 12),
+
+          // Kết quả kiểm tra / thông tin bản cập nhật tìm thấy
+          if (release != null || updater.statusMessage.isNotEmpty || updater.errorMessage.isNotEmpty)
+            Container(
+              width: double.infinity,
+              padding: const EdgeInsets.all(10),
+              margin: const EdgeInsets.only(bottom: 12),
+              decoration: BoxDecoration(
+                color: AppColors.inputBg,
+                borderRadius: BorderRadius.circular(4),
+                border: Border.all(
+                  color: updater.errorMessage.isNotEmpty
+                      ? AppColors.danger.withValues(alpha: 0.5)
+                      : (hasUpdate ? AppColors.accentCyan.withValues(alpha: 0.45) : AppColors.borderDark),
+                ),
+              ),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  if (updater.statusMessage.isNotEmpty)
+                    Text(
+                      updater.statusMessage,
+                      style: TextStyle(
+                        fontSize: 12,
+                        fontWeight: FontWeight.w600,
+                        color: hasUpdate ? AppColors.accentCyan : AppColors.textWhite,
+                      ),
+                    ),
+                  if (updater.errorMessage.isNotEmpty)
+                    Text(
+                      updater.errorMessage,
+                      style: const TextStyle(fontSize: 11.5, color: AppColors.danger),
+                    ),
+                  if (release != null) ...[
+                    const SizedBox(height: 6),
+                    Wrap(
+                      spacing: 12,
+                      runSpacing: 4,
+                      children: [
+                        Text(
+                          'Phiên bản: ${release.displayVersion}',
+                          style: const TextStyle(fontSize: 11, fontFamily: 'monospace', color: AppColors.textBody),
+                        ),
+                        Text(
+                          'Nguồn: ${release.sourceLabel}',
+                          style: const TextStyle(fontSize: 11, color: AppColors.textMuted),
+                        ),
+                        if (release.size > 0)
+                          Text(
+                            'Dung lượng: ${RemoteFileDownloadService.formatBytes(release.size)}',
+                            style: const TextStyle(fontSize: 11, color: AppColors.textMuted),
+                          ),
+                      ],
+                    ),
+                    if (release.sha256.isNotEmpty) ...[
+                      const SizedBox(height: 4),
+                      Text(
+                        'SHA-256: ${release.sha256}',
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: const TextStyle(fontSize: 10, fontFamily: 'monospace', color: AppColors.textDim),
+                      ),
+                    ],
+                  ],
+                  if (isDownloading) ...[
+                    const SizedBox(height: 8),
+                    ClipRRect(
+                      borderRadius: BorderRadius.circular(2),
+                      child: LinearProgressIndicator(
+                        value: updater.downloadProgress,
+                        minHeight: 5,
+                        backgroundColor: AppColors.bgDark,
+                        valueColor: const AlwaysStoppedAnimation<Color>(AppColors.accentCyan),
+                      ),
+                    ),
+                    const SizedBox(height: 4),
+                    Text(
+                      updater.downloadProgressLabel,
+                      style: const TextStyle(fontSize: 11, fontFamily: 'monospace', color: AppColors.accentCyan),
+                    ),
+                  ],
+                ],
+              ),
+            ),
+
+          // Hàng nút hành động
+          Wrap(
+            spacing: 8,
+            runSpacing: 8,
+            children: [
+              ElevatedButton.icon(
+                key: const ValueKey('check_app_update_button'),
+                style: ElevatedButton.styleFrom(
+                  backgroundColor: AppColors.inputBg,
+                  foregroundColor: AppColors.textWhite,
+                  side: const BorderSide(color: AppColors.borderLight),
+                  minimumSize: const Size(0, 34),
+                  fixedSize: const Size.fromHeight(34),
+                  tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                  padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 0),
+                ),
+                icon: isChecking
+                    ? const SizedBox(
+                        width: 13,
+                        height: 13,
+                        child: CircularProgressIndicator(strokeWidth: 2, color: AppColors.accentCyan),
+                      )
+                    : const Icon(Icons.refresh_rounded, size: 15, color: AppColors.accentCyan),
+                label: Text(
+                  isChecking ? 'Đang kiểm tra...' : 'Kiểm tra cập nhật',
+                  style: const TextStyle(fontSize: 12, fontWeight: FontWeight.bold),
+                ),
+                onPressed: (isChecking || isDownloading)
+                    ? null
+                    : () async {
+                        await updater.setOnlineUrl(_updateOnlineUrlCtrl.text.trim());
+                        final res = await updater.checkForUpdate(
+                          isSecondaryMode: gateway.isSecondary,
+                          gatewayUrl: gateway.gatewayUrl,
+                        );
+                        if (!mounted || res == null) return;
+                        if (res.hasUpdate && res.latest != null) {
+                          AppToast.success(
+                            context,
+                            'Tìm thấy bản mới ${res.latest!.displayVersion} từ ${res.latest!.sourceLabel}.',
+                          );
+                        } else if (res.latest == null && res.errors.isNotEmpty) {
+                          AppToast.warning(context, res.errors.first);
+                        } else {
+                          AppToast.info(context, 'Ứng dụng đang ở phiên bản mới nhất (${res.installed.displayLabel}).');
+                        }
+                      },
+              ),
+              if (isDownloading)
+                OutlinedButton.icon(
+                  style: OutlinedButton.styleFrom(
+                    foregroundColor: AppColors.danger,
+                    side: const BorderSide(color: AppColors.danger),
+                    minimumSize: const Size(0, 34),
+                    fixedSize: const Size.fromHeight(34),
+                    tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                    padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 0),
+                  ),
+                  icon: const Icon(Icons.close_rounded, size: 15),
+                  label: const Text('Hủy tải', style: TextStyle(fontSize: 12, fontWeight: FontWeight.bold)),
+                  onPressed: updater.cancelDownload,
+                )
+              else if (needsPerm && Platform.isAndroid)
+                ElevatedButton.icon(
+                  style: ElevatedButton.styleFrom(
+                    backgroundColor: AppColors.warning,
+                    foregroundColor: Colors.black,
+                    minimumSize: const Size(0, 34),
+                    fixedSize: const Size.fromHeight(34),
+                    tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                    padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 0),
+                  ),
+                  icon: const Icon(Icons.security_rounded, size: 15),
+                  label: const Text('Mở quyền cài APK', style: TextStyle(fontSize: 12, fontWeight: FontWeight.bold)),
+                  onPressed: () async {
+                    await updater.openInstallPermissionSettings();
+                  },
+                )
+              else if (hasUpdate && release != null)
+                ElevatedButton.icon(
+                  key: const ValueKey('download_and_install_update_button'),
+                  style: ElevatedButton.styleFrom(
+                    backgroundColor: isReady ? AppColors.accent : AppColors.primary,
+                    foregroundColor: Colors.white,
+                    minimumSize: const Size(0, 34),
+                    fixedSize: const Size.fromHeight(34),
+                    tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                    padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 0),
+                  ),
+                  icon: Icon(
+                    isReady ? Icons.install_mobile_rounded : Icons.download_rounded,
+                    size: 16,
+                  ),
+                  label: Text(
+                    isReady
+                        ? 'Cài đặt ngay'
+                        : (Platform.isAndroid ? 'Tải & Cài đè APK' : 'Tải bản cập nhật'),
+                    style: const TextStyle(fontSize: 12, fontWeight: FontWeight.bold),
+                  ),
+                  onPressed: () async {
+                    final res = isReady
+                        ? await updater.installReadyUpdate()
+                        : await updater.startDownloadAndInstall();
+                    if (!mounted) return;
+                    if (res.needsPermission) {
+                      AppToast.warning(
+                        context,
+                        'Hãy bật "Cho phép từ nguồn này" trong Cài đặt Android, sau đó quay lại app.',
+                      );
+                      await updater.openInstallPermissionSettings();
+                    } else if (!res.ok && res.error != null && res.error!.isNotEmpty) {
+                      AppToast.error(context, res.error!);
+                    } else if (res.ok && res.message != null) {
+                      AppToast.success(context, res.message!);
+                    }
+                  },
+                ),
+            ],
+          ),
+        ],
       ),
     );
   }

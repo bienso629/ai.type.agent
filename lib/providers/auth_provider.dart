@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import '../core/services/aitype_admin_service.dart';
 import '../core/services/database_service.dart';
 import '../core/services/local_config_service.dart';
 import '../core/services/storage_service.dart';
@@ -13,6 +14,7 @@ class AuthProvider extends ChangeNotifier {
   final DatabaseService _db;
   final LocalConfigService _localConfig;
   final TypeVnAuthService _authService;
+  final AiTypeAdminService _adminService;
 
   bool _isLoading = false;
   bool _isCheckingAuth = true;
@@ -46,11 +48,13 @@ class AuthProvider extends ChangeNotifier {
 
   AuthProvider({
     TypeVnAuthService? authService,
+    AiTypeAdminService? adminService,
     StorageService? storage,
     DatabaseService? db,
     LocalConfigService? localConfig,
     bool autoCheck = true,
   })  : _authService = authService ?? TypeVnAuthService(),
+        _adminService = adminService ?? AiTypeAdminService(),
         _storage = storage ?? StorageService(),
         _db = db ?? DatabaseService(),
         _localConfig = localConfig ?? LocalConfigService() {
@@ -87,6 +91,9 @@ class AuthProvider extends ChangeNotifier {
       final res = await _authService.verifySession(sessionCookie: token);
       if (res.ok && res.hasRequiredGroup) {
         await _applyAuthenticatedResult(res, rememberMe: await _storage.getRememberMe());
+        if (!res.hasAdminGroup) {
+          await _storage.clearAiTypeAdminAuth();
+        }
         _isCheckingAuth = false;
         notifyListeners();
         return;
@@ -114,6 +121,7 @@ class AuthProvider extends ChangeNotifier {
 
       // Phiên hết hạn hoặc tài khoản đã bị gỡ khỏi nhóm "nhóm-ai-type-agent" -> thu hồi quyền ngay
       await _storage.clearAuth();
+      await _storage.clearAiTypeAdminAuth();
       _resetLocalState(errorMessage: res.errorMessage);
     } catch (e) {
       _resetLocalState(errorMessage: 'Không thể kiểm tra trạng thái đăng nhập: $e');
@@ -147,6 +155,15 @@ class AuthProvider extends ChangeNotifier {
 
       if (res.ok && res.hasRequiredGroup) {
         await _applyAuthenticatedResult(res, rememberMe: rememberMe);
+        if (res.hasAdminGroup) {
+          await _syncAiTypeAdminSession(
+            res: res,
+            rawLoginInput: cleanInput,
+            password: password,
+          );
+        } else {
+          await _storage.clearAiTypeAdminAuth();
+        }
         _isLoading = false;
         notifyListeners();
         return true;
@@ -207,10 +224,41 @@ class AuthProvider extends ChangeNotifier {
     _errorMessage = errorMessage;
   }
 
+  /// Tự động đồng bộ mã phiên Quản trị AI.Type (X-Admin-Token) từ cùng tài khoản/mật khẩu vừa đăng nhập
+  /// để người dùng nhóm `nhóm-quản-trị-ai-type` vào thẳng màn hình Quản trị không cần đăng nhập lần 2.
+  Future<void> _syncAiTypeAdminSession({
+    required TypeVnAuthResult res,
+    required String rawLoginInput,
+    required String password,
+  }) async {
+    try {
+      final apiUrl = await _storage.getAiTypeAdminApiUrl();
+      final effectiveUsername = res.username.trim().isNotEmpty ? res.username.trim() : rawLoginInput;
+      final effectiveEmail = res.email.trim().isNotEmpty
+          ? res.email.trim()
+          : (rawLoginInput.contains('@') ? rawLoginInput : effectiveUsername);
+      await _adminService.loginWithTypeVn(
+        apiUrl: apiUrl,
+        username: effectiveUsername,
+        email: effectiveEmail,
+        password: password,
+        timeout: const Duration(seconds: 12),
+      );
+    } catch (_) {
+      // Không chặn đăng nhập chính vào app nếu máy chủ apiv3.type.vn tạm không phản hồi;
+      // khi đó màn hình Quản trị sẽ hiện form dự phòng.
+    }
+  }
+
   Future<void> logout() async {
     final tokenToLogout = _authToken ?? '';
     if (tokenToLogout.isNotEmpty && tokenToLogout != 'native_local_token') {
       await _authService.logout(sessionCookie: tokenToLogout);
+    }
+    try {
+      await _adminService.logout();
+    } catch (_) {
+      await _storage.clearAiTypeAdminAuth();
     }
     await _storage.clearAuth();
     _resetLocalState();

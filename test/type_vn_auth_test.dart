@@ -7,6 +7,7 @@ import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
 import 'package:provider/provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+import 'package:tadu_cloud_ai_agent_mobile/core/services/aitype_admin_service.dart';
 import 'package:tadu_cloud_ai_agent_mobile/core/services/database_service.dart';
 import 'package:tadu_cloud_ai_agent_mobile/core/services/local_config_service.dart';
 import 'package:tadu_cloud_ai_agent_mobile/core/services/storage_service.dart';
@@ -1066,12 +1067,18 @@ void main() {
       expect(regularAuth.hasAdminGroup, isFalse);
       expect(regularAuth.canAccessAiTypeAdmin, isFalse);
 
+      final noopAdminService = AiTypeAdminService.forTest(
+        client: MockClient((_) async => http.Response('{}', 401)),
+        storage: StorageService(),
+      );
+
       // 2. Thành viên thuộc nhóm-quản-trị-ai-type công khai -> được cấp quyền Quản trị
       final adminAuth = AuthProvider(
         authService: TypeVnAuthService(
           baseUrl: 'https://type.vn',
           client: buildRoleMockClient(adminStillInGroup: true),
         ),
+        adminService: noopAdminService,
         storage: StorageService(),
         db: _NoopDatabaseService(),
         localConfig: _NoopLocalConfigService(),
@@ -1087,6 +1094,7 @@ void main() {
           baseUrl: 'https://type.vn',
           client: buildRoleMockClient(adminStillInGroup: false),
         ),
+        adminService: noopAdminService,
         storage: StorageService(),
         db: _NoopDatabaseService(),
         localConfig: _NoopLocalConfigService(),
@@ -1103,6 +1111,7 @@ void main() {
           baseUrl: 'https://type.vn',
           client: buildRoleMockClient(adminStillInGroup: true),
         ),
+        adminService: noopAdminService,
         storage: StorageService(),
         db: _NoopDatabaseService(),
         localConfig: _NoopLocalConfigService(),
@@ -1115,12 +1124,18 @@ void main() {
 
     testWidgets('AiTypeAdminScreen chặn tài khoản ngoài nhóm-quản-trị-ai-type và mở cho thành viên nhóm',
         (WidgetTester tester) async {
+      final noopAdminService = AiTypeAdminService.forTest(
+        client: MockClient((_) async => http.Response('{}', 401)),
+        storage: StorageService(),
+      );
+
       // Tài khoản thường (chỉ thuộc nhóm-ai-type-agent)
       final regularAuth = AuthProvider(
         authService: TypeVnAuthService(
           baseUrl: 'https://type.vn',
           client: buildRoleMockClient(adminStillInGroup: true),
         ),
+        adminService: noopAdminService,
         storage: StorageService(),
         db: _NoopDatabaseService(),
         localConfig: _NoopLocalConfigService(),
@@ -1133,7 +1148,7 @@ void main() {
           value: regularAuth,
           child: MaterialApp(
             theme: ThemeData.dark(),
-            home: const AiTypeAdminScreen(),
+            home: AiTypeAdminScreen(adminService: noopAdminService),
           ),
         ),
       );
@@ -1143,12 +1158,13 @@ void main() {
       expect(find.textContaining('nhóm-quản-trị-ai-type'), findsOneWidget);
       expect(find.byKey(const ValueKey('admin_email_input')), findsNothing);
 
-      // Tài khoản quản trị (thuộc nhóm-quản-trị-ai-type)
+      // Tài khoản quản trị (thuộc nhóm-quản-trị-ai-type) khi chưa có phiên admin sẵn -> cho phép vào form đăng nhập dự phòng
       final adminAuth = AuthProvider(
         authService: TypeVnAuthService(
           baseUrl: 'https://type.vn',
           client: buildRoleMockClient(adminStillInGroup: true),
         ),
+        adminService: noopAdminService,
         storage: StorageService(),
         db: _NoopDatabaseService(),
         localConfig: _NoopLocalConfigService(),
@@ -1161,7 +1177,7 @@ void main() {
           value: adminAuth,
           child: MaterialApp(
             theme: ThemeData.dark(),
-            home: const AiTypeAdminScreen(),
+            home: AiTypeAdminScreen(adminService: noopAdminService),
           ),
         ),
       );
@@ -1225,6 +1241,129 @@ void main() {
 
       expect(find.byKey(const ValueKey('login_password_whitespace_warning')), findsNothing);
       expect(passField.controller?.text, 'secretPass');
+    });
+
+    testWidgets('đăng nhập 1 lần tự đồng bộ phiên Quản trị AI.Type và vào thẳng dashboard không hỏi đăng nhập lại',
+        (WidgetTester tester) async {
+      int adminLoginCalls = 0;
+      int adminLogoutCalls = 0;
+      Map<String, dynamic>? lastAdminLoginPayload;
+
+      final adminMockClient = MockClient((http.Request req) async {
+        http.Response okJson(Object body) => http.Response.bytes(
+              utf8.encode(jsonEncode(body)),
+              200,
+              headers: {'content-type': 'application/json; charset=utf-8'},
+            );
+
+        if (req.url.path.endsWith('/payment/admin-login') && req.method == 'POST') {
+          adminLoginCalls++;
+          lastAdminLoginPayload = jsonDecode(req.body) as Map<String, dynamic>;
+          return okJson({
+            'success': true,
+            'data': {
+              'token': 'synced-admin-session-token-999',
+              'user': {'username': 'public_admin', 'email': 'public_admin@type.vn'},
+            },
+          });
+        }
+        if (req.url.path.endsWith('/payment/admin-logout') && req.method == 'POST') {
+          adminLogoutCalls++;
+          return okJson({'success': true});
+        }
+        if (req.url.path.endsWith('/payment/admin-summary')) {
+          return okJson({
+            'success': true,
+            'data': {'monthRevenue': 0, 'totalRevenue': 0, 'monthTransactions': 0, 'totalTransactions': 0},
+          });
+        }
+        if (req.url.path.endsWith('/payment/admin-config')) {
+          return okJson({
+            'success': true,
+            'data': {
+              'bankCode': 'VCB',
+              'banks': <dynamic>[],
+              'recentSmsLogs': <dynamic>[],
+              'smsWebhookSecret': 'test-secret-123',
+            },
+          });
+        }
+        if (req.url.path.endsWith('/payment/transactions')) {
+          return okJson({'success': true, 'data': <dynamic>[]});
+        }
+        if (req.url.path.endsWith('/payment/licenses')) {
+          return okJson({'success': true, 'total': 0, 'data': <dynamic>[]});
+        }
+        return okJson({'success': true, 'data': <dynamic>[]});
+      });
+
+      final adminService = AiTypeAdminService.forTest(
+        client: adminMockClient,
+        storage: StorageService(),
+      );
+
+      // 1. Đăng nhập tài khoản nhóm-quản-trị-ai-type -> tự động đồng bộ X-Admin-Token ngay lập tức
+      final adminAuth = AuthProvider(
+        authService: TypeVnAuthService(
+          baseUrl: 'https://type.vn',
+          client: buildRoleMockClient(adminStillInGroup: true),
+        ),
+        adminService: adminService,
+        storage: StorageService(),
+        db: _NoopDatabaseService(),
+        localConfig: _NoopLocalConfigService(),
+        autoCheck: false,
+      );
+
+      expect(await adminAuth.login(email: 'public_admin', password: 'my-secret-password'), isTrue);
+      expect(adminLoginCalls, 1);
+      expect(lastAdminLoginPayload?['username'], 'public_admin');
+      expect(lastAdminLoginPayload?['email'], 'public_admin@type.vn');
+      expect(lastAdminLoginPayload?['password'], 'my-secret-password');
+      expect(await StorageService().getAiTypeAdminToken(), 'synced-admin-session-token-999');
+
+      // 2. Mở AiTypeAdminScreen -> vào thẳng màn hình Quản trị AI.Type, KHÔNG hiện form đăng nhập lại
+      await tester.pumpWidget(
+        ChangeNotifierProvider<AuthProvider>.value(
+          value: adminAuth,
+          child: MaterialApp(
+            theme: ThemeData.dark(),
+            home: AiTypeAdminScreen(adminService: adminService),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      expect(find.byKey(const ValueKey('admin_email_input')), findsNothing);
+      expect(find.byKey(const ValueKey('admin_access_denied_view')), findsNothing);
+      expect(find.text('Quản trị AI.Type'), findsOneWidget);
+
+      // 3. Đăng xuất ứng dụng -> tự đăng xuất và xóa sạch luôn phiên Quản trị AI.Type
+      await adminAuth.logout();
+      expect(adminLogoutCalls, 1);
+      expect(await StorageService().getAiTypeAdminToken(), isEmpty);
+
+      // 4. Tài khoản thường (không thuộc nhóm-quản-trị-ai-type) -> KHÔNG gọi /payment/admin-login
+      await StorageService().setAiTypeAdminCredentials(
+        apiUrl: 'https://apiv3.type.vn/v1',
+        mode: 'session',
+        token: 'stale-old-token',
+        user: 'old',
+      );
+      final regularAuth = AuthProvider(
+        authService: TypeVnAuthService(
+          baseUrl: 'https://type.vn',
+          client: buildRoleMockClient(adminStillInGroup: true),
+        ),
+        adminService: adminService,
+        storage: StorageService(),
+        db: _NoopDatabaseService(),
+        localConfig: _NoopLocalConfigService(),
+        autoCheck: false,
+      );
+      expect(await regularAuth.login(email: 'regular_member', password: 'ok'), isTrue);
+      expect(adminLoginCalls, 1); // không tăng thêm
+      expect(await StorageService().getAiTypeAdminToken(), isEmpty); // đã dọn token cũ
     });
   });
 }

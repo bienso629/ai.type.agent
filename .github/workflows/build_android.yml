@@ -38,8 +38,28 @@ jobs:
         id: app_version
         run: |
           VERSION=$(grep -m1 '^version:' pubspec.yaml | sed 's/version: *//' | cut -d '+' -f1)
+          BUILD_NUMBER=$(( $(date +%s) / 10 ))
           echo "VERSION=$VERSION" >> "$GITHUB_OUTPUT"
-          echo "Building AI Type Agent Android version: $VERSION (build ${{ github.run_number }})"
+          echo "BUILD_NUMBER=$BUILD_NUMBER" >> "$GITHUB_OUTPUT"
+          echo "Building AI Type Agent Android version: $VERSION+$BUILD_NUMBER (run ${{ github.run_number }})"
+
+      - name: Configure Android Release Signing
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          if [ -n "$ANDROID_KEYSTORE_BASE64" ] && [ -n "$ANDROID_KEYSTORE_PASSWORD" ] && [ -n "$ANDROID_KEY_ALIAS" ] && [ -n "$ANDROID_KEY_PASSWORD" ]; then
+            mkdir -p android/keystore
+            printf '%s' "$ANDROID_KEYSTORE_BASE64" | tr -d '\r\n ' | base64 --decode > android/keystore/release.jks
+            printf 'storePassword=%s\nkeyPassword=%s\nkeyAlias=%s\nstoreFile=keystore/release.jks\n' \
+              "$ANDROID_KEYSTORE_PASSWORD" "$ANDROID_KEY_PASSWORD" "$ANDROID_KEY_ALIAS" > android/key.properties
+            chmod 600 android/keystore/release.jks android/key.properties
+            echo "Da nap keystore ky phat hanh co dinh tu GitHub Secrets."
+          else
+            echo "::warning::Chua cau hinh du 4 GitHub Secrets (ANDROID_KEYSTORE_BASE64, ANDROID_KEYSTORE_PASSWORD, ANDROID_KEY_ALIAS, ANDROID_KEY_PASSWORD) - APK se ky bang debug keystore tam."
+          fi
 
       - name: Get Dependencies
         run: flutter pub get
@@ -47,7 +67,7 @@ jobs:
       - name: Build Android Release APK
         run: |
           set +e
-          flutter build apk --release --build-number="${{ github.run_number }}" 2>&1 | tee build_android.log
+          flutter build apk --release --build-number="${{ steps.app_version.outputs.BUILD_NUMBER }}" 2>&1 | tee build_android.log
           code=${PIPESTATUS[0]}
           if [ "$code" -ne 0 ]; then
             grep -iE 'error:|FAILURE:|Exception|What went wrong|BUILD FAILED' build_android.log | tail -n 10 | while IFS= read -r line; do
@@ -56,9 +76,14 @@ jobs:
             exit "$code"
           fi
 
+      - name: Cleanup Release Keystore
+        if: always()
+        run: rm -f android/keystore/release.jks android/key.properties
+
       - name: Package Android APK & Checksum
         run: |
           VERSION="${{ steps.app_version.outputs.VERSION }}"
+          BUILD_NUMBER="${{ steps.app_version.outputs.BUILD_NUMBER }}"
           APK_SRC="build/app/outputs/flutter-apk/app-release.apk"
           if [ ! -f "$APK_SRC" ]; then
             echo "::error::Khong tim thay $APK_SRC sau khi bien dich Android."
@@ -71,9 +96,31 @@ jobs:
           cp -f "$APK_SRC" "dist-android/${APK_NAME}"
           (cd dist-android && sha256sum "${APK_NAME}" > "${APK_NAME}.sha256")
 
+          APK_SHA256="$(awk '{print $1}' "dist-android/${APK_NAME}.sha256")"
+          APK_SIZE="$(stat -c%s "dist-android/${APK_NAME}")"
+          UPDATED_AT="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+          cat > dist-android/latest_releases.json <<EOF
+          {
+            "schema_version": 1,
+            "updated_at": "${UPDATED_AT}",
+            "platforms": {
+              "android": {
+                "platform": "android",
+                "version_name": "${VERSION}",
+                "version_code": ${BUILD_NUMBER},
+                "file_name": "${APK_NAME}",
+                "size": ${APK_SIZE},
+                "sha256": "${APK_SHA256}",
+                "updated_at": "${UPDATED_AT}"
+              }
+            }
+          }
+          EOF
+
           echo "=== HOAN TAT DONG GOI BAN ANDROID ==="
           ls -lh dist-android/
           cat "dist-android/${APK_NAME}.sha256"
+          cat dist-android/latest_releases.json
 
       - name: Upload Android Artifact
         uses: actions/upload-artifact@v4
@@ -88,12 +135,14 @@ jobs:
           tag_name: android-build-${{ github.run_number }}
           name: Android build ${{ github.run_number }} (v${{ steps.app_version.outputs.VERSION }})
           body: |
-            ## Bản cài đặt Android AI Type Agent v${{ steps.app_version.outputs.VERSION }} (Build ${{ github.run_number }})
+            ## Bản cài đặt Android AI Type Agent v${{ steps.app_version.outputs.VERSION }} (Build ${{ github.run_number }} / versionCode ${{ steps.app_version.outputs.BUILD_NUMBER }})
 
             Tự động biên dịch bằng GitHub Actions (`ubuntu-24.04`, JDK 21, Flutter `3.44.2`).
 
             ### Tệp đầu ra:
             - `ai-type-agent_${{ steps.app_version.outputs.VERSION }}_android.apk`
+            - `ai-type-agent_${{ steps.app_version.outputs.VERSION }}_android.apk.sha256`
+            - `latest_releases.json`
             - `ai-type-agent_${{ steps.app_version.outputs.VERSION }}_android.apk.sha256`
           files: dist-android/*
           make_latest: true

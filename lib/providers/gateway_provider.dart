@@ -44,6 +44,7 @@ class GatewayProvider extends ChangeNotifier {
   String _primaryHostToken = '';
   String _primaryHostName = '';
   String _secondaryWorkspacesRoot = '';
+  String _primaryReleasesDir = '';
   List<String> _lanIps = [];
   List<String> _vpnIps = [];
   String _hostErrorMessage = '';
@@ -88,6 +89,7 @@ class GatewayProvider extends ChangeNotifier {
   String get primaryHostToken => _primaryHostToken;
   String get primaryHostName => _primaryHostName;
   String get secondaryWorkspacesRoot => _secondaryWorkspacesRoot;
+  String get primaryReleasesDir => _primaryReleasesDir;
   List<String> get lanIps => _lanIps;
   List<String> get vpnIps => _vpnIps;
   List<String> get localIps => [..._lanIps, ..._vpnIps];
@@ -277,6 +279,7 @@ class GatewayProvider extends ChangeNotifier {
     _primaryHostToken = await _storage.getPrimaryHostToken();
     _primaryHostName = await _storage.getPrimaryHostName();
     _secondaryWorkspacesRoot = await _storage.getSecondaryWorkspacesRoot();
+    _primaryReleasesDir = await _storage.getPrimaryReleasesDir();
     _tunnelMode = RemoteTunnelService.parseMode(await _storage.getPrimaryTunnelMode());
     _tunnelNamedToken = await _storage.getPrimaryTunnelNamedToken();
     _tunnelCustomUrl = await _storage.getPrimaryTunnelCustomUrl();
@@ -339,6 +342,7 @@ class GatewayProvider extends ChangeNotifier {
       deviceName: _primaryHostName,
       publicUrl: _publicTunnelUrl,
       secondaryWorkspacesRoot: _secondaryWorkspacesRoot,
+      releasesDir: _primaryReleasesDir,
     );
     if (!ok) {
       _hostErrorMessage = _hostServer.lastError ?? 'Không thể khởi chạy máy chủ điều khiển từ xa.';
@@ -654,12 +658,13 @@ class GatewayProvider extends ChangeNotifier {
     }
   }
 
-  /// Cập nhật cổng lắng nghe, tên thiết bị và thư mục gốc chứa workspace cho các App Phụ.
+  /// Cập nhật cổng lắng nghe, tên thiết bị, thư mục workspace App Phụ và thư mục gói cập nhật OTA.
   Future<bool> updatePrimaryHostSettings({
     int? port,
     String? deviceName,
     String? token,
     String? secondaryWorkspacesRoot,
+    String? releasesDir,
   }) async {
     final portChanged = port != null && port != _primaryHostPort;
     if (port != null && port >= 1024 && port <= 65535) {
@@ -682,6 +687,13 @@ class GatewayProvider extends ChangeNotifier {
       await _storage.setSecondaryWorkspacesRoot(_secondaryWorkspacesRoot);
       if (_hostServer.isRunning) {
         _hostServer.updateRuntimeMetadata(secondaryWorkspacesRoot: _secondaryWorkspacesRoot);
+      }
+    }
+    if (releasesDir != null) {
+      _primaryReleasesDir = releasesDir.trim();
+      await _storage.setPrimaryReleasesDir(_primaryReleasesDir);
+      if (_hostServer.isRunning) {
+        _hostServer.updateRuntimeMetadata(releasesDir: _primaryReleasesDir);
       }
     }
     if (_role == AppRole.primary && _primaryHostEnabled) {

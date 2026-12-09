@@ -10,8 +10,9 @@ import '../../providers/auth_provider.dart';
 
 class AiTypeAdminScreen extends StatefulWidget {
   final VoidCallback? onOpenDrawer;
+  final AiTypeAdminService? adminService;
 
-  const AiTypeAdminScreen({super.key, this.onOpenDrawer});
+  const AiTypeAdminScreen({super.key, this.onOpenDrawer, this.adminService});
 
   @override
   State<AiTypeAdminScreen> createState() => _AiTypeAdminScreenState();
@@ -19,7 +20,7 @@ class AiTypeAdminScreen extends StatefulWidget {
 
 class _AiTypeAdminScreenState extends State<AiTypeAdminScreen>
     with SingleTickerProviderStateMixin, WidgetsBindingObserver {
-  final AiTypeAdminService _service = AiTypeAdminService();
+  late final AiTypeAdminService _service = widget.adminService ?? AiTypeAdminService();
   final NumberFormat _vndFmt = NumberFormat('#,###', 'vi_VN');
   final DateFormat _dateFmt = DateFormat('dd/MM/yyyy HH:mm');
 
@@ -50,6 +51,8 @@ class _AiTypeAdminScreenState extends State<AiTypeAdminScreen>
   BankListenerStatus _bankListener = BankListenerStatus.unsupported();
   bool _savingBankListener = false;
   bool _sendingLocalTest = false;
+  bool _scanningBankMessages = false;
+  String? _lastBankScanSummary;
   String _webhookUrl = 'https://apiv3.type.vn/v1/payment/bank-sms';
   String _webhookSecret = '';
   String _selectedBankCode = 'VCB';
@@ -178,6 +181,14 @@ class _AiTypeAdminScreenState extends State<AiTypeAdminScreen>
     if (!mounted) return;
     _apiUrlCtrl.text = creds.apiUrl;
     if (creds.token.isEmpty) {
+      if (_emailCtrl.text.trim().isEmpty && appAuth != null) {
+        final prefill = (appAuth.userEmail ?? '').trim().isNotEmpty
+            ? appAuth.userEmail!.trim()
+            : (appAuth.username ?? '').trim();
+        if (prefill.isNotEmpty) {
+          _emailCtrl.text = prefill;
+        }
+      }
       setState(() {
         _checkingAuth = false;
         _isAuthenticated = false;
@@ -201,6 +212,7 @@ class _AiTypeAdminScreenState extends State<AiTypeAdminScreen>
       _loadPaymentConfig(),
       _loadTransactions(),
       _loadLicenses(),
+      if (_forumLoadedOnce || _tabController.index == 3) _loadForumUsers(),
     ]);
   }
 
@@ -386,12 +398,78 @@ class _AiTypeAdminScreenState extends State<AiTypeAdminScreen>
         allowedSenders: _allowedSendersCtrl.text.trim().isEmpty
             ? 'Vietcombank,VCB,VCB Digibank'
             : _allowedSendersCtrl.text.trim(),
-        listenSmsApps: current.listenSmsApps,
       );
       if (mounted) {
         setState(() => _bankListener = updated);
       }
     } catch (_) {}
+  }
+
+  Future<void> _scanAndSyncVietcombankMessages({bool forceRescan = false}) async {
+    if (!BankNotificationBridge.isSupported || _scanningBankMessages) return;
+
+    await _syncBankListenerSecretSilently();
+    final latest = await BankNotificationBridge.getStatus();
+    if (mounted) setState(() => _bankListener = latest);
+    if (!latest.permissionGranted) {
+      if (mounted) {
+        AppToast.warning(
+          context,
+          'Vui lòng cấp quyền Đọc thông báo cho AI Type Agent để quét thông báo Vietcombank.',
+        );
+      }
+      await BankNotificationBridge.openNotificationSettings();
+      return;
+    }
+
+    if (_webhookSecret.trim().isEmpty && !latest.hasSecret) {
+      if (mounted) {
+        AppToast.warning(context, 'Chưa tải được khóa X-Bank-Webhook-Secret từ máy chủ.');
+      }
+      return;
+    }
+
+    if (mounted) setState(() => _scanningBankMessages = true);
+    try {
+      final res = await BankNotificationBridge.scanAndSyncVietcombank(
+        forceRescan: forceRescan,
+        limit: 60,
+      );
+      if (res.status != null && mounted) {
+        setState(() => _bankListener = res.status!);
+      } else {
+        await _loadBankListenerStatus();
+      }
+      await Future.wait([
+        _loadPaymentConfig(),
+        _loadSummary(),
+      ]);
+      if (!mounted) return;
+
+      final summary =
+          'Đã quét ${res.totalScanned} thông báo đang hiện: khớp ${res.matchedVcb} thông báo Vietcombank, '
+          'lưu mới ${res.syncedCount} thông báo lên server'
+          '${res.skippedAlreadySynced > 0 ? ' (đã có ${res.skippedAlreadySynced})' : ''}'
+          '${res.remainingPending > 0 ? ', còn ${res.remainingPending} chờ lượt tiếp' : ''}.';
+      setState(() => _lastBankScanSummary = res.error.isNotEmpty && res.syncedCount == 0 ? res.error : summary);
+
+      if (!res.ok && res.error.isNotEmpty) {
+        AppToast.error(context, res.error);
+      } else if (res.rateLimited) {
+        AppToast.warning(context, res.error.isNotEmpty ? res.error : summary);
+      } else if (res.matchedVcb == 0) {
+        AppToast.info(
+          context,
+          'Chưa có thông báo Vietcombank nào đang hiển thị trên thanh trạng thái.',
+        );
+      } else {
+        AppToast.success(context, summary);
+      }
+    } catch (e) {
+      if (mounted) AppToast.error(context, 'Lỗi quét & đồng bộ thông báo Vietcombank: $e');
+    } finally {
+      if (mounted) setState(() => _scanningBankMessages = false);
+    }
   }
 
   Future<void> _toggleBankListener(bool nextEnabled) async {
@@ -419,6 +497,9 @@ class _AiTypeAdminScreenState extends State<AiTypeAdminScreen>
 
     setState(() => _savingBankListener = true);
     try {
+      if (nextEnabled) {
+        await BankNotificationBridge.requestPostNotificationsPermission();
+      }
       final updated = await BankNotificationBridge.saveConfig(
         enabled: nextEnabled,
         webhookUrl: _webhookUrl,
@@ -426,7 +507,6 @@ class _AiTypeAdminScreenState extends State<AiTypeAdminScreen>
         allowedSenders: _allowedSendersCtrl.text.trim().isEmpty
             ? 'Vietcombank,VCB,VCB Digibank'
             : _allowedSendersCtrl.text.trim(),
-        listenSmsApps: _bankListener.listenSmsApps,
       );
       if (mounted) {
         setState(() => _bankListener = updated);
@@ -437,6 +517,9 @@ class _AiTypeAdminScreenState extends State<AiTypeAdminScreen>
               : 'Đã tạm tắt tự động đọc thông báo Vietcombank.',
         );
       }
+      if (nextEnabled && updated.permissionGranted && updated.serviceConnected) {
+        await _scanAndSyncVietcombankMessages();
+      }
     } catch (e) {
       if (mounted) AppToast.error(context, 'Lỗi lưu cấu hình đọc thông báo: $e');
     } finally {
@@ -444,24 +527,32 @@ class _AiTypeAdminScreenState extends State<AiTypeAdminScreen>
     }
   }
 
-  Future<void> _toggleListenSmsApps(bool nextValue) async {
-    if (!BankNotificationBridge.isSupported) return;
-    setState(() => _savingBankListener = true);
+  Future<void> _flushPendingBankQueue() async {
+    if (!BankNotificationBridge.isSupported || _scanningBankMessages) return;
+    setState(() => _scanningBankMessages = true);
     try {
-      final updated = await BankNotificationBridge.saveConfig(
-        enabled: _bankListener.enabled,
-        webhookUrl: _webhookUrl,
-        webhookSecret: _webhookSecret,
-        allowedSenders: _allowedSendersCtrl.text.trim().isEmpty
-            ? 'Vietcombank,VCB,VCB Digibank'
-            : _allowedSendersCtrl.text.trim(),
-        listenSmsApps: nextValue,
-      );
-      if (mounted) setState(() => _bankListener = updated);
+      final res = await BankNotificationBridge.flushPendingQueue();
+      if (res.status != null && mounted) {
+        setState(() => _bankListener = res.status!);
+      } else {
+        await _loadBankListenerStatus();
+      }
+      await Future.wait([
+        _loadPaymentConfig(),
+        _loadSummary(),
+      ]);
+      if (!mounted) return;
+      if (res.flushed > 0) {
+        AppToast.success(context, 'Đã gửi bù ${res.flushed} thông báo chờ lên server${res.remaining > 0 ? ' (còn ${res.remaining})' : ''}.');
+      } else if (res.remaining > 0) {
+        AppToast.warning(context, 'Còn ${res.remaining} thông báo đang chờ mạng ổn định để tự gửi bù.');
+      } else {
+        AppToast.info(context, 'Không còn thông báo nào trong hàng đợi gửi bù.');
+      }
     } catch (e) {
-      if (mounted) AppToast.error(context, 'Lỗi cập nhật tuỳ chọn SMS: $e');
+      if (mounted) AppToast.error(context, 'Lỗi xả hàng đợi gửi bù: $e');
     } finally {
-      if (mounted) setState(() => _savingBankListener = false);
+      if (mounted) setState(() => _scanningBankMessages = false);
     }
   }
 
@@ -788,128 +879,233 @@ class _AiTypeAdminScreenState extends State<AiTypeAdminScreen>
     final currentGroups = Set<String>.from(
       ((user['groups'] as List<dynamic>?) ?? []).map((e) => e.toString()),
     );
+    final knownSlugs = _forumGroups
+        .map((g) => (g['slug'] ?? '').toString().trim())
+        .where((s) => s.isNotEmpty)
+        .toSet();
+    final dialogGroups = <Map<String, dynamic>>[
+      ..._forumGroups,
+      for (final slug in currentGroups)
+        if (slug.trim().isNotEmpty && !knownSlugs.contains(slug.trim()))
+          {'slug': slug.trim(), 'name': slug.trim()},
+    ];
     String? busySlug;
+    final scrollCtrl = ScrollController();
 
-    await showDialog<void>(
-      context: context,
-      builder: (ctx) {
-        return StatefulBuilder(
-          builder: (ctx, setDialogState) {
-            return AlertDialog(
-              backgroundColor: AppColors.cardBg,
-              insetPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 24),
-              shape: RoundedRectangleBorder(
-                borderRadius: AppRadius.radius,
-                side: const BorderSide(color: AppColors.borderDark),
-              ),
-              title: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Text(
-                    'Phân nhóm: ${user['username'] ?? '#$uid'}',
-                    style: const TextStyle(fontSize: 15.5, fontWeight: FontWeight.bold, color: AppColors.textWhite),
+    try {
+      await showDialog<void>(
+        context: context,
+        builder: (ctx) {
+          return StatefulBuilder(
+            builder: (ctx, setDialogState) {
+              final mq = MediaQuery.sizeOf(ctx);
+              final dialogMaxW = (mq.width - 28).clamp(280.0, 560.0);
+              final dialogMaxH = (mq.height * 0.68).clamp(360.0, 560.0);
+
+              return AlertDialog(
+                backgroundColor: AppColors.cardBg,
+                insetPadding: const EdgeInsets.symmetric(horizontal: 12, vertical: 18),
+                titlePadding: const EdgeInsets.fromLTRB(16, 14, 16, 8),
+                contentPadding: const EdgeInsets.fromLTRB(12, 4, 12, 4),
+                actionsPadding: const EdgeInsets.fromLTRB(12, 2, 12, 8),
+                shape: RoundedRectangleBorder(
+                  borderRadius: AppRadius.radius,
+                  side: const BorderSide(color: AppColors.borderDark),
+                ),
+                title: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Row(
+                      children: [
+                        Expanded(
+                          child: Text(
+                            'Phân nhóm: ${user['username'] ?? '#$uid'}',
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: const TextStyle(
+                              fontSize: 15,
+                              fontWeight: FontWeight.bold,
+                              color: AppColors.textWhite,
+                            ),
+                          ),
+                        ),
+                        const SizedBox(width: 8),
+                        Container(
+                          padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
+                          decoration: BoxDecoration(
+                            color: AppColors.primary.withValues(alpha: 0.2),
+                            borderRadius: BorderRadius.circular(4),
+                            border: Border.all(color: AppColors.primaryLight.withValues(alpha: 0.45)),
+                          ),
+                          child: Text(
+                            '${currentGroups.length}/${dialogGroups.length} nhóm',
+                            style: const TextStyle(
+                              fontSize: 11,
+                              fontWeight: FontWeight.w600,
+                              color: AppColors.primaryLight,
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: 2),
+                    Text(
+                      (user['email'] ?? '').toString(),
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: const TextStyle(fontSize: 11.5, color: AppColors.textDim),
+                    ),
+                  ],
+                ),
+                content: SizedBox(
+                  width: dialogMaxW,
+                  child: ConstrainedBox(
+                    constraints: BoxConstraints(maxHeight: dialogMaxH),
+                    child: dialogGroups.isEmpty
+                        ? const Padding(
+                            padding: EdgeInsets.symmetric(vertical: 12),
+                            child: Text(
+                              'Chưa tải được danh sách nhóm từ type.vn.',
+                              style: TextStyle(color: AppColors.textDim),
+                            ),
+                          )
+                        : Scrollbar(
+                            controller: scrollCtrl,
+                            thumbVisibility: true,
+                            child: SingleChildScrollView(
+                              controller: scrollCtrl,
+                              padding: const EdgeInsets.only(right: 4, top: 2, bottom: 2),
+                              child: LayoutBuilder(
+                                builder: (gridCtx, box) {
+                                  const gap = 6.0;
+                                  final cols = box.maxWidth >= 460 ? 3 : 2;
+                                  final itemWidth = ((box.maxWidth - gap * (cols - 1)) / cols).floorToDouble();
+
+                                  return Wrap(
+                                    spacing: gap,
+                                    runSpacing: gap,
+                                    children: dialogGroups.map((g) {
+                                      final slug = (g['slug'] ?? '').toString();
+                                      final name = (g['name'] ?? slug).toString();
+                                      final selected = currentGroups.contains(slug);
+                                      final isBusy = busySlug == slug;
+                                      return SizedBox(
+                                        width: itemWidth,
+                                        child: Material(
+                                          color: selected
+                                              ? AppColors.primary.withValues(alpha: 0.24)
+                                              : AppColors.bgDark,
+                                          shape: RoundedRectangleBorder(
+                                            borderRadius: BorderRadius.circular(5),
+                                            side: BorderSide(
+                                              color: selected ? AppColors.primaryLight : AppColors.borderDark,
+                                              width: selected ? 1.1 : 0.9,
+                                            ),
+                                          ),
+                                          child: InkWell(
+                                            borderRadius: BorderRadius.circular(5),
+                                            onTap: busySlug != null
+                                                ? null
+                                                : () async {
+                                                    final nextSelected = !selected;
+                                                    setDialogState(() => busySlug = slug);
+                                                    try {
+                                                      await _service.updateForumMembership(
+                                                        uid: uid,
+                                                        slug: slug,
+                                                        add: nextSelected,
+                                                      );
+                                                      setDialogState(() {
+                                                        if (nextSelected) {
+                                                          currentGroups.add(slug);
+                                                        } else {
+                                                          currentGroups.remove(slug);
+                                                        }
+                                                      });
+                                                      if (mounted) {
+                                                        setState(() {
+                                                          user['groups'] = currentGroups.toList();
+                                                        });
+                                                        AppToast.success(
+                                                          context,
+                                                          nextSelected
+                                                              ? 'Đã thêm vào nhóm $name.'
+                                                              : 'Đã gỡ khỏi nhóm $name.',
+                                                        );
+                                                      }
+                                                    } catch (e) {
+                                                      if (mounted) AppToast.error(context, e.toString());
+                                                    } finally {
+                                                      if (ctx.mounted) setDialogState(() => busySlug = null);
+                                                    }
+                                                  },
+                                            child: Container(
+                                              constraints: const BoxConstraints(minHeight: 36),
+                                              padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 6),
+                                              child: Row(
+                                                children: [
+                                                  if (isBusy)
+                                                    const SizedBox(
+                                                      width: 12,
+                                                      height: 12,
+                                                      child: CircularProgressIndicator(
+                                                        strokeWidth: 1.8,
+                                                        color: AppColors.primaryLight,
+                                                      ),
+                                                    )
+                                                  else
+                                                    Icon(
+                                                      selected ? Icons.check_rounded : Icons.add_rounded,
+                                                      size: 13.5,
+                                                      color: selected ? AppColors.primaryLight : AppColors.textMuted,
+                                                    ),
+                                                  const SizedBox(width: 5),
+                                                  Expanded(
+                                                    child: Text(
+                                                      name,
+                                                      maxLines: 2,
+                                                      overflow: TextOverflow.ellipsis,
+                                                      style: TextStyle(
+                                                        fontSize: 11.5,
+                                                        height: 1.2,
+                                                        fontWeight: selected ? FontWeight.w600 : FontWeight.w500,
+                                                        color: selected ? AppColors.textWhite : AppColors.textDim,
+                                                      ),
+                                                    ),
+                                                  ),
+                                                ],
+                                              ),
+                                            ),
+                                          ),
+                                        ),
+                                      );
+                                    }).toList(),
+                                  );
+                                },
+                              ),
+                            ),
+                          ),
                   ),
-                  const SizedBox(height: 2),
-                  Text(
-                    (user['email'] ?? '').toString(),
-                    style: const TextStyle(fontSize: 12, color: AppColors.textDim),
+                ),
+                actions: [
+                  TextButton(
+                    style: TextButton.styleFrom(
+                      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 6),
+                      minimumSize: const Size(0, 32),
+                      tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                    ),
+                    onPressed: () => Navigator.of(ctx).pop(),
+                    child: const Text('Đóng', style: TextStyle(fontSize: 12.5)),
                   ),
                 ],
-              ),
-              content: ConstrainedBox(
-                constraints: const BoxConstraints(maxWidth: 480, maxHeight: 420),
-                child: _forumGroups.isEmpty
-                    ? const Text(
-                        'Chưa tải được danh sách nhóm từ type.vn.',
-                        style: TextStyle(color: AppColors.textDim),
-                      )
-                    : SingleChildScrollView(
-                        child: Wrap(
-                          spacing: 8,
-                          runSpacing: 8,
-                          children: _forumGroups.map((g) {
-                            final slug = (g['slug'] ?? '').toString();
-                            final name = (g['name'] ?? slug).toString();
-                            final selected = currentGroups.contains(slug);
-                            final isBusy = busySlug == slug;
-                            return FilterChip(
-                              selected: selected,
-                              backgroundColor: AppColors.bgDark,
-                              selectedColor: AppColors.primary.withValues(alpha: 0.28),
-                              checkmarkColor: AppColors.primaryLight,
-                              side: BorderSide(
-                                color: selected ? AppColors.primaryLight : AppColors.borderDark,
-                              ),
-                              label: Row(
-                                mainAxisSize: MainAxisSize.min,
-                                children: [
-                                  if (isBusy) ...[
-                                    const SizedBox(
-                                      width: 11,
-                                      height: 11,
-                                      child: CircularProgressIndicator(strokeWidth: 1.8),
-                                    ),
-                                    const SizedBox(width: 6),
-                                  ],
-                                  Text(
-                                    name,
-                                    style: TextStyle(
-                                      fontSize: 12,
-                                      color: selected ? AppColors.textWhite : AppColors.textDim,
-                                    ),
-                                  ),
-                                ],
-                              ),
-                              onSelected: busySlug != null
-                                  ? null
-                                  : (nextSelected) async {
-                                      setDialogState(() => busySlug = slug);
-                                      try {
-                                        await _service.updateForumMembership(
-                                          uid: uid,
-                                          slug: slug,
-                                          add: nextSelected,
-                                        );
-                                        setDialogState(() {
-                                          if (nextSelected) {
-                                            currentGroups.add(slug);
-                                          } else {
-                                            currentGroups.remove(slug);
-                                          }
-                                        });
-                                        if (mounted) {
-                                          setState(() {
-                                            user['groups'] = currentGroups.toList();
-                                          });
-                                          AppToast.success(
-                                            context,
-                                            nextSelected
-                                                ? 'Đã thêm vào nhóm $name.'
-                                                : 'Đã gỡ khỏi nhóm $name.',
-                                          );
-                                        }
-                                      } catch (e) {
-                                        if (mounted) AppToast.error(context, e.toString());
-                                      } finally {
-                                        if (ctx.mounted) setDialogState(() => busySlug = null);
-                                      }
-                                    },
-                            );
-                          }).toList(),
-                        ),
-                      ),
-              ),
-              actions: [
-                TextButton(
-                  onPressed: () => Navigator.of(ctx).pop(),
-                  child: const Text('Đóng'),
-                ),
-              ],
-            );
-          },
-        );
-      },
-    );
+              );
+            },
+          );
+        },
+      );
+    } finally {
+      scrollCtrl.dispose();
+    }
   }
 
   // ===========================================================================
@@ -1945,13 +2141,44 @@ class _AiTypeAdminScreenState extends State<AiTypeAdminScreen>
 
         // Card 5: Recent Bank SMS Logs
         _sectionCard(
-          title: 'Nhật ký SMS ngân hàng gần nhất (${_recentSmsLogs.length})',
-          subtitle: 'Hiển thị 20 tin nhắn gần nhất gửi vào endpoint /v1/payment/bank-sms.',
+          title: 'Lịch sử số dư (${_recentSmsLogs.length})',
+          subtitle: 'Hiển thị các tin nhắn ngân hàng gần nhất đã lưu trong database server /v1/payment/bank-sms.',
+          trailing: SizedBox(
+            height: 30,
+            child: OutlinedButton.icon(
+              key: const ValueKey('refresh_server_sms_logs_button'),
+              onPressed: _loadingPaymentConfig
+                  ? null
+                  : () async {
+                      await Future.wait([
+                        _loadPaymentConfig(),
+                        _loadSummary(),
+                      ]);
+                    },
+              icon: const Icon(Icons.refresh_rounded, size: 14),
+              label: const Text('Làm mới', style: TextStyle(fontSize: 11.5)),
+              style: OutlinedButton.styleFrom(
+                minimumSize: const Size(0, 30),
+                fixedSize: const Size.fromHeight(30),
+                tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                padding: const EdgeInsets.symmetric(horizontal: 10),
+                foregroundColor: AppColors.textWhite,
+                side: const BorderSide(color: AppColors.borderDark),
+                shape: AppRadius.shape,
+              ),
+            ),
+          ),
           child: _recentSmsLogs.isEmpty
-              ? const Padding(
-                  padding: EdgeInsets.symmetric(vertical: 16),
+              ? Padding(
+                  padding: const EdgeInsets.symmetric(vertical: 16),
                   child: Center(
-                    child: Text('Chưa có nhật ký SMS ngân hàng nào.', style: TextStyle(color: AppColors.textMuted)),
+                    child: Text(
+                      BankNotificationBridge.isSupported
+                          ? 'Chưa có nhật ký nào trên server. Hãy cấp quyền Đọc thông báo, bật công tắc và bấm "Quét thông báo đang hiện" ở thẻ trên.'
+                          : 'Chưa có nhật ký nào trên server. Mở app Android -> Quản trị AI.Type -> bật đọc thông báo Vietcombank để tự đẩy lên server.',
+                      textAlign: TextAlign.center,
+                      style: const TextStyle(color: AppColors.textMuted, fontSize: 12),
+                    ),
                   ),
                 )
               : Column(
@@ -2039,30 +2266,34 @@ class _AiTypeAdminScreenState extends State<AiTypeAdminScreen>
       return _sectionCard(
         title: 'Đọc thông báo Vietcombank tích hợp sẵn (Agent Coder Android)',
         subtitle:
-            'Tính năng chạy trực tiếp trên điện thoại Android nhận thông báo VCB Digibank — không cần cài MacroDroid hay app bên thứ 3.',
+            'Chỉ đọc thông báo (Notification) từ ứng dụng VCB Digibank / Vietcombank trên điện thoại Android — không cần quyền đọc SMS thiết bị.',
         child: Container(
           width: double.infinity,
           padding: const EdgeInsets.all(12),
           decoration: BoxDecoration(
-            color: AppColors.bgDark,
+            color: AppColors.inputBg,
             borderRadius: AppRadius.radius,
             border: Border.all(color: AppColors.primary.withValues(alpha: 0.35)),
           ),
           child: const Text(
-            'Cài file APK của Agent Coder lên điện thoại Android đang đăng nhập VCB Digibank, vào tab Quản trị AI.Type -> Thanh toán & SMS, cấp quyền Đọc thông báo và bật công tắc. Khóa Webhook sẽ tự đồng bộ hoàn toàn.',
+            'Cài file APK của Agent Coder lên điện thoại Android đang cài VCB Digibank, vào tab Quản trị AI.Type -> Thanh toán & SMS, cấp quyền Đọc thông báo và bật công tắc. Toàn bộ thông báo từ ứng dụng Vietcombank sẽ tự lưu vào database trên https://apiv3.type.vn.',
             style: TextStyle(fontSize: 12, color: AppColors.textDim, height: 1.45),
           ),
         ),
       );
     }
 
-    final permOk = _bankListener.permissionGranted;
-    final active = _bankListener.enabled && permOk;
+    final notifOk = _bankListener.permissionGranted;
+    final serviceConnected = _bankListener.serviceConnected;
+    final keepAliveRunning = _bankListener.keepAliveRunning;
+    final batteryFree = _bankListener.batteryOptimizationIgnored;
+    final pendingRetries = _bankListener.pendingRetryCount;
+    final active = _bankListener.enabled && notifOk;
 
     return _sectionCard(
-      title: 'Tự động đọc thông báo Vietcombank (Tích hợp sẵn)',
+      title: 'Tự động đọc thông báo ứng dụng Vietcombank',
       subtitle:
-          'Bắt trực tiếp thông báo từ VCB Digibank và SMS Vietcombank ngay trên điện thoại này, tự gửi về server kể cả khi đóng app.',
+          'Chỉ đọc thông báo (Notification) từ ứng dụng VCB Digibank / Vietcombank (không đọc SMS thiết bị), giữ dịch vụ chạy ngầm 24/7 và tự gửi bù khi có mạng lại.',
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
@@ -2072,13 +2303,26 @@ class _AiTypeAdminScreenState extends State<AiTypeAdminScreen>
             crossAxisAlignment: WrapCrossAlignment.center,
             children: [
               _badge(
-                permOk ? 'ĐÃ CẤP QUYỀN ĐỌC THÔNG BÁO' : 'CHƯA CẤP QUYỀN ĐỌC THÔNG BÁO',
-                permOk ? AppColors.accent : AppColors.warning,
+                notifOk ? 'ĐÃ CẤP QUYỀN THÔNG BÁO' : 'CHƯA CẤP QUYỀN THÔNG BÁO',
+                notifOk ? AppColors.accent : AppColors.warning,
               ),
+              if (notifOk)
+                _badge(
+                  serviceConnected ? 'LISTENER ĐANG KẾT NỐI' : 'LISTENER CHƯA GẮN KẾT',
+                  serviceConnected ? AppColors.accent : AppColors.danger,
+                ),
               _badge(
-                active ? 'ĐANG LẮNG NGHE NGẦM' : 'ĐANG TẮT',
+                active
+                    ? (keepAliveRunning ? 'CHẠY NGẦM 24/7' : 'ĐANG LẮNG NGHE NGẦM')
+                    : 'ĐANG TẮT',
                 active ? AppColors.primaryLight : AppColors.textMuted,
               ),
+              _badge(
+                batteryFree ? 'PIN: KHÔNG HẠN CHẾ' : 'PIN: ĐANG BỊ TỐI ƯU',
+                batteryFree ? AppColors.accent : AppColors.warning,
+              ),
+              if (pendingRetries > 0)
+                _badge('CHỜ GỬI BÙ: $pendingRetries', AppColors.warning),
               if (_bankListener.hasSecret)
                 _badge('ĐÃ ĐỒNG BỘ KHÓA WEBHOOK', AppColors.accentCyan),
             ],
@@ -2089,9 +2333,20 @@ class _AiTypeAdminScreenState extends State<AiTypeAdminScreen>
               width: double.infinity,
               height: 42,
               child: ElevatedButton.icon(
-                onPressed: () => BankNotificationBridge.openNotificationSettings(),
-                icon: const Icon(Icons.notifications_active_outlined, size: 17),
-                label: Text(permOk ? 'Cài đặt quyền thông báo' : 'Cấp quyền Đọc thông báo'),
+                key: const ValueKey('scan_vcb_notifications_button'),
+                onPressed: _scanningBankMessages ? null : () => _scanAndSyncVietcombankMessages(),
+                icon: _scanningBankMessages
+                    ? const SizedBox(
+                        width: 15,
+                        height: 15,
+                        child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white),
+                      )
+                    : const Icon(Icons.sync_rounded, size: 17),
+                label: Text(
+                  _scanningBankMessages
+                      ? 'Đang quét thông báo Vietcombank...'
+                      : 'Quét thông báo Vietcombank đang hiện',
+                ),
               ),
             ),
             const SizedBox(height: 8),
@@ -2099,12 +2354,12 @@ class _AiTypeAdminScreenState extends State<AiTypeAdminScreen>
               children: [
                 Expanded(
                   child: OutlinedButton.icon(
-                    onPressed: () => BankNotificationBridge.openAppDetailsSettings(),
-                    icon: const Icon(Icons.security_rounded, size: 14),
-                    label: const Text('Thông tin app', style: TextStyle(fontSize: 11.5)),
+                    onPressed: () => BankNotificationBridge.openNotificationSettings(),
+                    icon: const Icon(Icons.notifications_active_outlined, size: 14),
+                    label: Text(notifOk ? 'Quyền thông báo' : 'Cấp quyền thông báo', style: const TextStyle(fontSize: 11.5)),
                     style: OutlinedButton.styleFrom(
-                      foregroundColor: AppColors.textWhite,
-                      side: const BorderSide(color: AppColors.borderDark),
+                      foregroundColor: notifOk ? AppColors.textWhite : AppColors.warning,
+                      side: BorderSide(color: notifOk ? AppColors.borderDark : AppColors.warning.withValues(alpha: 0.45)),
                       padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 8),
                     ),
                   ),
@@ -2112,9 +2367,12 @@ class _AiTypeAdminScreenState extends State<AiTypeAdminScreen>
                 const SizedBox(width: 8),
                 Expanded(
                   child: OutlinedButton.icon(
-                    onPressed: _loadBankListenerStatus,
-                    icon: const Icon(Icons.refresh_rounded, size: 14),
-                    label: const Text('Kiểm tra quyền', style: TextStyle(fontSize: 11.5)),
+                    key: const ValueKey('force_rescan_vcb_notifications_button'),
+                    onPressed: _scanningBankMessages
+                        ? null
+                        : () => _scanAndSyncVietcombankMessages(forceRescan: true),
+                    icon: const Icon(Icons.history_rounded, size: 14),
+                    label: const Text('Quét lại tất cả', style: TextStyle(fontSize: 11.5)),
                     style: OutlinedButton.styleFrom(
                       foregroundColor: AppColors.primaryLight,
                       side: BorderSide(color: AppColors.primary.withValues(alpha: 0.45)),
@@ -2124,15 +2382,97 @@ class _AiTypeAdminScreenState extends State<AiTypeAdminScreen>
                 ),
               ],
             ),
+            const SizedBox(height: 8),
+            Row(
+              children: [
+                Expanded(
+                  child: OutlinedButton.icon(
+                    onPressed: () => BankNotificationBridge.openAppDetailsSettings(),
+                    icon: const Icon(Icons.security_rounded, size: 14),
+                    label: const Text('Thông tin app (Android 13+)', style: TextStyle(fontSize: 11.5)),
+                    style: OutlinedButton.styleFrom(
+                      foregroundColor: AppColors.textWhite,
+                      side: const BorderSide(color: AppColors.borderDark),
+                      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 8),
+                    ),
+                  ),
+                ),
+                if (!batteryFree) ...[
+                  const SizedBox(width: 8),
+                  Expanded(
+                    child: OutlinedButton.icon(
+                      key: const ValueKey('ignore_battery_opt_button'),
+                      onPressed: () => BankNotificationBridge.requestIgnoreBatteryOptimizations(),
+                      icon: const Icon(Icons.battery_charging_full_rounded, size: 14),
+                      label: const Text('Tắt tối ưu pin 24/7', style: TextStyle(fontSize: 11.5)),
+                      style: OutlinedButton.styleFrom(
+                        foregroundColor: AppColors.warning,
+                        side: BorderSide(color: AppColors.warning.withValues(alpha: 0.45)),
+                        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 8),
+                      ),
+                    ),
+                  ),
+                ],
+              ],
+            ),
+            if (pendingRetries > 0) ...[
+              const SizedBox(height: 8),
+              SizedBox(
+                width: double.infinity,
+                child: OutlinedButton.icon(
+                  key: const ValueKey('flush_pending_bank_queue_button'),
+                  onPressed: _scanningBankMessages ? null : _flushPendingBankQueue,
+                  icon: const Icon(Icons.cloud_upload_outlined, size: 14),
+                  label: Text('Gửi bù $pendingRetries thông báo đang chờ mạng', style: const TextStyle(fontSize: 11.5)),
+                  style: OutlinedButton.styleFrom(
+                    foregroundColor: AppColors.warning,
+                    side: BorderSide(color: AppColors.warning.withValues(alpha: 0.45)),
+                    padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 8),
+                  ),
+                ),
+              ),
+            ],
           ] else
             Wrap(
               spacing: 8,
               runSpacing: 8,
               children: [
                 ElevatedButton.icon(
+                  key: const ValueKey('scan_vcb_notifications_button'),
+                  onPressed: _scanningBankMessages ? null : () => _scanAndSyncVietcombankMessages(),
+                  icon: _scanningBankMessages
+                      ? const SizedBox(
+                          width: 14,
+                          height: 14,
+                          child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white),
+                        )
+                      : const Icon(Icons.sync_rounded, size: 16),
+                  label: Text(
+                    _scanningBankMessages
+                        ? 'Đang quét thông báo...'
+                        : 'Quét thông báo Vietcombank đang hiện',
+                  ),
+                ),
+                OutlinedButton.icon(
+                  key: const ValueKey('force_rescan_vcb_notifications_button'),
+                  onPressed: _scanningBankMessages
+                      ? null
+                      : () => _scanAndSyncVietcombankMessages(forceRescan: true),
+                  icon: const Icon(Icons.history_rounded, size: 15),
+                  label: const Text('Quét lại tất cả', style: TextStyle(fontSize: 12)),
+                  style: OutlinedButton.styleFrom(
+                    foregroundColor: AppColors.primaryLight,
+                    side: BorderSide(color: AppColors.primary.withValues(alpha: 0.45)),
+                  ),
+                ),
+                OutlinedButton.icon(
                   onPressed: () => BankNotificationBridge.openNotificationSettings(),
-                  icon: const Icon(Icons.notifications_active_outlined, size: 16),
-                  label: Text(permOk ? 'Cài đặt quyền thông báo' : 'Cấp quyền Đọc thông báo'),
+                  icon: const Icon(Icons.notifications_active_outlined, size: 15),
+                  label: Text(notifOk ? 'Cài đặt quyền thông báo' : 'Cấp quyền Đọc thông báo', style: const TextStyle(fontSize: 12)),
+                  style: OutlinedButton.styleFrom(
+                    foregroundColor: AppColors.textWhite,
+                    side: const BorderSide(color: AppColors.borderDark),
+                  ),
                 ),
                 OutlinedButton.icon(
                   onPressed: () => BankNotificationBridge.openAppDetailsSettings(),
@@ -2143,18 +2483,47 @@ class _AiTypeAdminScreenState extends State<AiTypeAdminScreen>
                     side: const BorderSide(color: AppColors.borderDark),
                   ),
                 ),
-                OutlinedButton.icon(
-                  onPressed: _loadBankListenerStatus,
-                  icon: const Icon(Icons.refresh_rounded, size: 15),
-                  label: const Text('Kiểm tra quyền', style: TextStyle(fontSize: 12)),
-                  style: OutlinedButton.styleFrom(
-                    foregroundColor: AppColors.primaryLight,
-                    side: BorderSide(color: AppColors.primary.withValues(alpha: 0.45)),
+                if (!batteryFree)
+                  OutlinedButton.icon(
+                    key: const ValueKey('ignore_battery_opt_button'),
+                    onPressed: () => BankNotificationBridge.requestIgnoreBatteryOptimizations(),
+                    icon: const Icon(Icons.battery_charging_full_rounded, size: 15),
+                    label: const Text('Tắt tối ưu pin 24/7', style: TextStyle(fontSize: 12)),
+                    style: OutlinedButton.styleFrom(
+                      foregroundColor: AppColors.warning,
+                      side: BorderSide(color: AppColors.warning.withValues(alpha: 0.45)),
+                    ),
                   ),
-                ),
+                if (pendingRetries > 0)
+                  OutlinedButton.icon(
+                    key: const ValueKey('flush_pending_bank_queue_button'),
+                    onPressed: _scanningBankMessages ? null : _flushPendingBankQueue,
+                    icon: const Icon(Icons.cloud_upload_outlined, size: 15),
+                    label: Text('Gửi bù $pendingRetries tin chờ', style: const TextStyle(fontSize: 12)),
+                    style: OutlinedButton.styleFrom(
+                      foregroundColor: AppColors.warning,
+                      side: BorderSide(color: AppColors.warning.withValues(alpha: 0.45)),
+                    ),
+                  ),
               ],
             ),
-          if (!permOk) ...[
+          if (_lastBankScanSummary != null && _lastBankScanSummary!.isNotEmpty) ...[
+            const SizedBox(height: 10),
+            Container(
+              width: double.infinity,
+              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+              decoration: BoxDecoration(
+                color: AppColors.primary.withValues(alpha: 0.1),
+                borderRadius: AppRadius.radius,
+                border: Border.all(color: AppColors.primary.withValues(alpha: 0.35)),
+              ),
+              child: Text(
+                _lastBankScanSummary!,
+                style: const TextStyle(fontSize: 11.5, color: AppColors.primaryLight, height: 1.4),
+              ),
+            ),
+          ],
+          if (!notifOk) ...[
             const SizedBox(height: 10),
             Container(
               width: double.infinity,
@@ -2165,8 +2534,23 @@ class _AiTypeAdminScreenState extends State<AiTypeAdminScreen>
                 border: Border.all(color: AppColors.warning.withValues(alpha: 0.35)),
               ),
               child: const Text(
-                'Lưu ý trên Android 13 trở lên khi cài file APK: nếu nút bật quyền bị mờ và báo "Cài đặt bị hạn chế", hãy bấm "Mở Thông tin app (Android 13+)" -> chạm dấu 3 chấm góc phải trên -> chọn "Cho phép cài đặt bị hạn chế", sau đó quay lại bật quyền Đọc thông báo cho AI Type Agent.',
+                'Lưu ý trên Android 13 trở lên khi cài file APK: nếu quyền Đọc thông báo bị mờ bởi "Cài đặt bị hạn chế", hãy bấm "Thông tin app" -> chạm dấu 3 chấm góc phải trên -> chọn "Cho phép cài đặt bị hạn chế", sau đó quay lại bật quyền Đọc thông báo cho AI Type Agent.',
                 style: TextStyle(fontSize: 11.5, color: AppColors.warning, height: 1.4),
+              ),
+            ),
+          ] else if (!serviceConnected) ...[
+            const SizedBox(height: 10),
+            Container(
+              width: double.infinity,
+              padding: const EdgeInsets.all(10),
+              decoration: BoxDecoration(
+                color: AppColors.danger.withValues(alpha: 0.1),
+                borderRadius: AppRadius.radius,
+                border: Border.all(color: AppColors.danger.withValues(alpha: 0.35)),
+              ),
+              child: const Text(
+                'Quyền đã bật nhưng hệ thống Android chưa gắn kết dịch vụ đọc thông báo (thường xảy ra sau khi cài đè APK). Hãy bấm "Quyền thông báo", gạt tắt rồi bật lại công tắc cho AI Type Agent.',
+                style: TextStyle(fontSize: 11.5, color: AppColors.textWhite, height: 1.4),
               ),
             ),
           ],
@@ -2177,48 +2561,25 @@ class _AiTypeAdminScreenState extends State<AiTypeAdminScreen>
               borderRadius: AppRadius.radius,
               border: Border.all(color: AppColors.borderDark),
             ),
-            child: Column(
-              children: [
-                SwitchListTile(
-                  dense: isMobile,
-                  contentPadding: EdgeInsets.symmetric(
-                    horizontal: isMobile ? 12 : 16,
-                    vertical: isMobile ? 2 : 4,
-                  ),
-                  value: _bankListener.enabled,
-                  onChanged: _savingBankListener ? null : _toggleBankListener,
-                  activeThumbColor: AppColors.primaryLight,
-                  title: const Text(
-                    'Bật tự động chuyển tiếp thông báo VCB Digibank',
-                    style: TextStyle(fontSize: 12.5, fontWeight: FontWeight.w600, color: AppColors.textWhite),
-                  ),
-                  subtitle: Text(
-                    'Đích: $_webhookUrl',
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: const TextStyle(fontSize: 11, color: AppColors.textMuted),
-                  ),
-                ),
-                const Divider(height: 1, color: AppColors.borderDark),
-                SwitchListTile(
-                  dense: isMobile,
-                  contentPadding: EdgeInsets.symmetric(
-                    horizontal: isMobile ? 12 : 16,
-                    vertical: isMobile ? 2 : 4,
-                  ),
-                  value: _bankListener.listenSmsApps,
-                  onChanged: _savingBankListener ? null : _toggleListenSmsApps,
-                  activeThumbColor: AppColors.primaryLight,
-                  title: const Text(
-                    'Đọc thêm tin nhắn SMS từ Vietcombank',
-                    style: TextStyle(fontSize: 12.5, color: AppColors.textWhite),
-                  ),
-                  subtitle: const Text(
-                    'Chỉ lọc tin nhắn khớp Vietcombank / VCB.',
-                    style: TextStyle(fontSize: 11, color: AppColors.textMuted),
-                  ),
-                ),
-              ],
+            child: SwitchListTile(
+              dense: isMobile,
+              contentPadding: EdgeInsets.symmetric(
+                horizontal: isMobile ? 12 : 16,
+                vertical: isMobile ? 2 : 4,
+              ),
+              value: _bankListener.enabled,
+              onChanged: _savingBankListener ? null : _toggleBankListener,
+              activeThumbColor: AppColors.primaryLight,
+              title: const Text(
+                'Bật tự động thu toàn bộ thông báo ứng dụng Vietcombank',
+                style: TextStyle(fontSize: 12.5, fontWeight: FontWeight.w600, color: AppColors.textWhite),
+              ),
+              subtitle: Text(
+                'Đích: $_webhookUrl',
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: const TextStyle(fontSize: 11, color: AppColors.textMuted),
+              ),
             ),
           ),
           const SizedBox(height: 12),
@@ -2273,7 +2634,7 @@ class _AiTypeAdminScreenState extends State<AiTypeAdminScreen>
             )
           else
             Column(
-              children: _bankListener.logs.take(10).map((item) {
+              children: _bankListener.logs.take(20).map((item) {
                 final ok = item['ok'] == true;
                 return Container(
                   margin: const EdgeInsets.only(bottom: 6),
@@ -2991,6 +3352,7 @@ class _AiTypeAdminScreenState extends State<AiTypeAdminScreen>
   Widget _sectionCard({
     required String title,
     String? subtitle,
+    Widget? trailing,
     required Widget child,
   }) {
     return Container(
@@ -3003,14 +3365,30 @@ class _AiTypeAdminScreenState extends State<AiTypeAdminScreen>
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          Text(
-            title,
-            style: const TextStyle(fontSize: 14.5, fontWeight: FontWeight.bold, color: AppColors.textWhite),
+          Row(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      title,
+                      style: const TextStyle(fontSize: 14.5, fontWeight: FontWeight.bold, color: AppColors.textWhite),
+                    ),
+                    if (subtitle != null && subtitle.isNotEmpty) ...[
+                      const SizedBox(height: 3),
+                      Text(subtitle, style: const TextStyle(fontSize: 12, color: AppColors.textDim)),
+                    ],
+                  ],
+                ),
+              ),
+              if (trailing != null) ...[
+                const SizedBox(width: 10),
+                trailing,
+              ],
+            ],
           ),
-          if (subtitle != null && subtitle.isNotEmpty) ...[
-            const SizedBox(height: 3),
-            Text(subtitle, style: const TextStyle(fontSize: 12, color: AppColors.textDim)),
-          ],
           const SizedBox(height: 14),
           child,
         ],

@@ -15,12 +15,23 @@ class AiTypeAdminException implements Exception {
 class AiTypeAdminService {
   static final AiTypeAdminService _instance = AiTypeAdminService._internal();
   factory AiTypeAdminService() => _instance;
-  AiTypeAdminService._internal();
+  AiTypeAdminService._internal({
+    http.Client? client,
+    StorageService? storage,
+  })  : _client = client ?? http.Client(),
+        _storage = storage ?? StorageService();
+
+  /// Khởi tạo instance riêng cho kiểm thử tự động.
+  factory AiTypeAdminService.forTest({
+    http.Client? client,
+    StorageService? storage,
+  }) =>
+      AiTypeAdminService._internal(client: client, storage: storage);
 
   static const String defaultApiUrl = 'https://apiv3.type.vn/v1';
 
-  final StorageService _storage = StorageService();
-  final http.Client _client = http.Client();
+  final StorageService _storage;
+  final http.Client _client;
 
   String _normalizeBaseUrl(String url) {
     var clean = url.trim();
@@ -150,14 +161,18 @@ class AiTypeAdminService {
     return _parseJsonResponse(res);
   }
 
-  /// Đăng nhập quản trị trực tiếp bằng tài khoản Administrator diễn đàn type.vn
+  /// Đăng nhập quản trị trực tiếp bằng tài khoản diễn đàn type.vn
   Future<Map<String, dynamic>> loginWithTypeVn({
     required String apiUrl,
     required String username,
+    String? email,
     required String password,
+    Duration timeout = const Duration(seconds: 25),
   }) async {
     final baseUrl = _normalizeBaseUrl(apiUrl);
     final uri = Uri.parse('$baseUrl/payment/admin-login');
+    final cleanUsername = username.trim();
+    final cleanEmail = (email != null && email.trim().isNotEmpty) ? email.trim() : cleanUsername;
 
     late http.Response res;
     try {
@@ -169,12 +184,12 @@ class AiTypeAdminService {
               'Accept': 'application/json',
             },
             body: jsonEncode({
-              'username': username.trim(),
-              'email': username.trim(),
+              'username': cleanUsername,
+              'email': cleanEmail,
               'password': password,
             }),
           )
-          .timeout(const Duration(seconds: 25));
+          .timeout(timeout);
     } catch (e) {
       throw AiTypeAdminException('Không thể kết nối tới $baseUrl: $e');
     }
@@ -187,7 +202,7 @@ class AiTypeAdminService {
     }
 
     final userObj = (data['user'] as Map<String, dynamic>?) ?? {};
-    final displayUser = (userObj['username'] ?? userObj['email'] ?? username).toString().trim();
+    final displayUser = (userObj['username'] ?? userObj['email'] ?? cleanUsername).toString().trim();
 
     await _storage.setAiTypeAdminCredentials(
       apiUrl: baseUrl,

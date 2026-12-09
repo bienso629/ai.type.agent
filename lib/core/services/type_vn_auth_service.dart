@@ -61,7 +61,7 @@ class TypeVnAuthService {
   static const String adminGroupSlug = 'nhóm-quản-trị-ai-type';
   static const String adminGroupAsciiSlug = 'nhom-quan-tri-ai-type';
   static const String userAgent =
-      'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36 AI-Type-Agent/1.5.10';
+      'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36 AI-Type-Agent/1.5.12';
 
   final String baseUrl;
   final http.Client _client;

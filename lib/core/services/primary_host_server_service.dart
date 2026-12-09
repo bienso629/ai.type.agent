@@ -4,11 +4,13 @@ import 'dart:io';
 import 'dart:math';
 import 'dart:typed_data';
 
+import 'package:crypto/crypto.dart';
 import 'package:flutter_pty_desktop/flutter_pty.dart';
 import 'package:path/path.dart' as p;
 
 import '../../models/attachment_item.dart';
 import '../../models/chat_message.dart';
+import '../../models/chat_session.dart';
 import '../../models/remote_fs_entry.dart';
 import '../../models/server_model.dart';
 import '../constants/api_constants.dart';
@@ -271,6 +273,8 @@ class PrimaryHostServerService {
   String _deviceName = '';
   String _publicUrl = '';
   String _secondaryWorkspacesRoot = '';
+  String _releasesDir = '';
+  final Map<String, String> _releaseShaCache = {};
   String? _lastError;
   int _activeTerminalSockets = 0;
 
@@ -308,6 +312,7 @@ class PrimaryHostServerService {
   String get deviceName => _deviceName;
   String get publicUrl => _publicUrl;
   String get secondaryWorkspacesRoot => _secondaryWorkspacesRoot;
+  String get releasesDir => _releasesDir;
   String? get lastError => _lastError;
   int get activeTerminalCount => _activeTerminalSockets;
   int get activeChatCount => _activeChatStreams.length;
@@ -321,6 +326,117 @@ class PrimaryHostServerService {
     final normCandidate = p.normalize(p.absolute(candidate));
     if (normCandidate == normRoot) return true;
     return p.isWithin(normRoot, normCandidate);
+  }
+
+  static bool _isFilesystemRoot(String dirPath) {
+    final norm = p.normalize(p.absolute(dirPath));
+    return p.dirname(norm) == norm;
+  }
+
+  /// Kiểm tra tệp yêu cầu tải về có hợp lệ cho thiết bị App Phụ hiện tại hay không:
+  /// 1. Luôn cho phép nếu tệp nằm trong thư mục cô lập riêng `clientWorkspaceDir` của chính thiết bị đó.
+  /// 2. Tuyệt đối chặn nếu tệp (hoặc đích symlink) nằm trong thư mục cô lập của một thiết bị App Phụ khác.
+  /// 3. Cho phép tải tệp thuộc thư mục làm việc (`workingDirScope`) hoặc `docFiles` của phiên chat tạo trên App Chính
+  ///    (ưu tiên đối chiếu đúng `sessionId` khi App Phụ truyền lên; giữ tương thích ngược khi `sessionId` trống).
+  Future<bool> _isDownloadAllowedForClient({
+    required String filePath,
+    required String clientWorkspaceDir,
+    String? sessionId,
+  }) async {
+    if (clientWorkspaceDir.isEmpty) return true;
+
+    final candidates = <String>{p.normalize(p.absolute(filePath))};
+    try {
+      final f = File(filePath);
+      if (f.existsSync()) {
+        candidates.add(p.normalize(f.resolveSymbolicLinksSync()));
+      }
+    } catch (_) {}
+
+    Set<String> expandRootVariants(String root) {
+      final variants = <String>{p.normalize(p.absolute(root))};
+      try {
+        final d = Directory(root);
+        if (d.existsSync()) {
+          variants.add(p.normalize(d.resolveSymbolicLinksSync()));
+        }
+      } catch (_) {}
+      return variants;
+    }
+
+    bool allCandidatesWithin(String root) {
+      final rootVariants = expandRootVariants(root);
+      return candidates.every((c) => rootVariants.any((r) => isPathWithinRoot(c, r)));
+    }
+
+    bool anyCandidateWithin(String root) {
+      final rootVariants = expandRootVariants(root);
+      return candidates.any((c) => rootVariants.any((r) => isPathWithinRoot(c, r)));
+    }
+
+    // 1. Nằm gọn trong thư mục cô lập của chính thiết bị App Phụ này
+    if (allCandidatesWithin(clientWorkspaceDir)) {
+      return true;
+    }
+
+    // 2. Chặn tuyệt đối truy cập chéo sang thư mục của bất kỳ thiết bị App Phụ nào khác
+    if (_secondaryWorkspacesRoot.isNotEmpty && anyCandidateWithin(_secondaryWorkspacesRoot)) {
+      return false;
+    }
+
+    // 3. Đối chiếu phạm vi dự án của phiên chat được tạo trên App Chính (không nằm trong _secondaryWorkspacesRoot)
+    bool isAllowedPrimarySessionRoot(String? rawRoot) {
+      final clean = (rawRoot ?? '').trim();
+      if (clean.isEmpty || _isFilesystemRoot(clean)) return false;
+      if (_secondaryWorkspacesRoot.isNotEmpty && isPathWithinRoot(clean, _secondaryWorkspacesRoot)) {
+        return false;
+      }
+      return true;
+    }
+
+    bool matchesSession(ChatSessionModel session) {
+      if (isAllowedPrimarySessionRoot(session.workingDirScope) &&
+          allCandidatesWithin(session.workingDirScope!.trim())) {
+        return true;
+      }
+      for (final doc in session.docFiles) {
+        final cleanDoc = doc.trim();
+        if (cleanDoc.isEmpty) continue;
+        final docVariants = <String>{p.normalize(p.absolute(cleanDoc))};
+        try {
+          final df = File(cleanDoc);
+          if (df.existsSync()) {
+            docVariants.add(p.normalize(df.resolveSymbolicLinksSync()));
+          }
+        } catch (_) {}
+        if (_secondaryWorkspacesRoot.isNotEmpty &&
+            docVariants.any((d) => isPathWithinRoot(d, _secondaryWorkspacesRoot))) {
+          continue;
+        }
+        if (candidates.every((c) => docVariants.contains(c))) {
+          return true;
+        }
+      }
+      return false;
+    }
+
+    final sessions = await _db.getSessions();
+    final cleanSessionId = (sessionId ?? '').trim();
+    if (cleanSessionId.isNotEmpty) {
+      for (final s in sessions) {
+        if (s.id == cleanSessionId) {
+          return matchesSession(s);
+        }
+      }
+      return false;
+    }
+
+    for (final s in sessions) {
+      if (matchesSession(s)) {
+        return true;
+      }
+    }
+    return false;
   }
 
   static String _stripVietnameseDiacritics(String input) {
@@ -1113,6 +1229,7 @@ class PrimaryHostServerService {
     required String deviceName,
     String? publicUrl,
     String? secondaryWorkspacesRoot,
+    String? releasesDir,
     InternetAddress? bindAddress,
     bool enableDiscovery = true,
   }) async {
@@ -1128,6 +1245,9 @@ class PrimaryHostServerService {
       if (publicUrl != null) _publicUrl = publicUrl.trim();
       if (secondaryWorkspacesRoot != null) {
         _applyWorkspacesRoot(secondaryWorkspacesRoot);
+      }
+      if (releasesDir != null) {
+        _releasesDir = _expandWorkspaceRoot(releasesDir);
       }
       _lastError = null;
       if (enableDiscovery && _discoverySocket == null) {
@@ -1149,6 +1269,9 @@ class PrimaryHostServerService {
       _deviceName = deviceName.trim().isNotEmpty ? deviceName.trim() : 'AI Type Agent';
       if (publicUrl != null) _publicUrl = publicUrl.trim();
       _applyWorkspacesRoot(secondaryWorkspacesRoot);
+      if (releasesDir != null) {
+        _releasesDir = _expandWorkspaceRoot(releasesDir);
+      }
       _lastError = null;
 
       srv.listen(
@@ -1222,6 +1345,7 @@ class PrimaryHostServerService {
     String? deviceName,
     String? publicUrl,
     String? secondaryWorkspacesRoot,
+    String? releasesDir,
   }) {
     if (token != null && token.trim().isNotEmpty) {
       _token = token.trim();
@@ -1234,6 +1358,9 @@ class PrimaryHostServerService {
     }
     if (secondaryWorkspacesRoot != null) {
       _applyWorkspacesRoot(secondaryWorkspacesRoot);
+    }
+    if (releasesDir != null) {
+      _releasesDir = _expandWorkspaceRoot(releasesDir);
     }
   }
 
@@ -1428,7 +1555,7 @@ class PrimaryHostServerService {
           'role': 'primary',
           'device_name': _deviceName,
           'os': Platform.operatingSystem,
-          'app_version': '1.5.10',
+          'app_version': '1.5.12',
           'port': _boundPort,
           'active_model': cfg['active_agent_engine']?.toString() ?? cfg['ai_model']?.toString() ?? 'glm-5.3',
           'sessions_count': sessions.length,
@@ -1436,7 +1563,18 @@ class PrimaryHostServerService {
           'online_clients_count': onlineClientCount,
           'workspaces_root': _secondaryWorkspacesRoot,
           'client_workspace_dir': clientWorkspaceDir,
+          'ota_update_supported': true,
         });
+        return;
+      }
+
+      // 2.1 Cập nhật ứng dụng OTA đa nền tảng từ App Chính (Android, macOS, iOS, Linux, Windows)
+      if (method == 'GET' && path == ApiConstants.epRemoteAppUpdate) {
+        await _handleAppUpdateInfo(req, clientInfo);
+        return;
+      }
+      if (method == 'GET' && path == ApiConstants.epRemoteAppUpdateDownload) {
+        await _handleAppUpdateDownload(req, clientInfo);
         return;
       }
 
@@ -1788,13 +1926,19 @@ class PrimaryHostServerService {
 
       if (method == 'GET' && path == ApiConstants.epFsDownload) {
         final filePath = req.uri.queryParameters['path'] ?? '';
+        final reqSessionId = req.uri.queryParameters['session_id'] ?? '';
         if (filePath.isEmpty) {
           await _sendJson(res, HttpStatus.notFound, {'error': 'File not found'});
           return;
         }
-        if (clientWorkspaceDir.isNotEmpty && !isPathWithinRoot(filePath, clientWorkspaceDir)) {
+        final downloadAllowed = await _isDownloadAllowedForClient(
+          filePath: filePath,
+          clientWorkspaceDir: clientWorkspaceDir,
+          sessionId: reqSessionId,
+        );
+        if (!downloadAllowed) {
           await _sendJson(res, HttpStatus.forbidden, {
-            'error': 'Không được phép tải tệp nằm ngoài thư mục làm việc của thiết bị App Phụ này.',
+            'error': 'Không được phép tải tệp nằm ngoài thư mục làm việc của thiết bị App Phụ hoặc phiên chat hợp lệ.',
           });
           return;
         }
@@ -2704,5 +2848,393 @@ class PrimaryHostServerService {
       'workspace_root': normRoot,
       'entries': merged,
     };
+  }
+
+  // =========================================================================
+  // PHÂN PHỐI GÓI CẬP NHẬT OTA ĐA NỀN TẢNG TỪ APP CHÍNH
+  // =========================================================================
+
+  static const List<String> _supportedUpdatePlatforms = [
+    'android',
+    'macos',
+    'ios',
+    'linux',
+    'windows',
+  ];
+
+  static String normalizeUpdatePlatform(String raw) {
+    final clean = raw.trim().toLowerCase();
+    if (clean == 'android') return 'android';
+    if (clean == 'macos' || clean == 'darwin' || clean == 'osx' || clean == 'mac') return 'macos';
+    if (clean == 'ios' || clean == 'iphone' || clean == 'ipad') return 'ios';
+    if (clean == 'linux' || clean == 'ubuntu' || clean == 'debian') return 'linux';
+    if (clean == 'windows' || clean == 'win' || clean == 'win32') return 'windows';
+    return '';
+  }
+
+  static bool _matchesPlatformReleaseFile(String fileName, String platform) {
+    final lower = fileName.trim().toLowerCase();
+    if (lower.isEmpty || lower.endsWith('.sha256') || lower.endsWith('.json') || lower.endsWith('.part')) {
+      return false;
+    }
+    switch (platform) {
+      case 'android':
+        return lower.endsWith('.apk');
+      case 'macos':
+        return lower.endsWith('.dmg') ||
+            lower.endsWith('.pkg') ||
+            (lower.endsWith('.zip') && (lower.contains('macos') || lower.contains('darwin')));
+      case 'ios':
+        return lower.endsWith('.ipa');
+      case 'linux':
+        return lower.endsWith('.deb') ||
+            lower.endsWith('.appimage') ||
+            (lower.endsWith('.tar.gz') && lower.contains('linux'));
+      case 'windows':
+        return lower.endsWith('.exe') ||
+            lower.endsWith('.msi') ||
+            (lower.endsWith('.zip') && lower.contains('windows'));
+      default:
+        return false;
+    }
+  }
+
+  static String _extractVersionFromFileName(String fileName) {
+    final m = RegExp(r'(\d+\.\d+\.\d+)').firstMatch(fileName);
+    return m?.group(1) ?? '1.5.12';
+  }
+
+  static int _parsePositiveInt(dynamic raw) {
+    if (raw is int) return raw > 0 ? raw : 0;
+    if (raw is num) return raw > 0 ? raw.toInt() : 0;
+    final parsed = int.tryParse(raw?.toString().trim() ?? '');
+    return (parsed != null && parsed > 0) ? parsed : 0;
+  }
+
+  static bool _isValidSha256Hex(String value) {
+    return RegExp(r'^[a-fA-F0-9]{64}$').hasMatch(value.trim());
+  }
+
+  bool _dirHasAnyReleaseArtifact(Directory dir) {
+    try {
+      if (!dir.existsSync()) return false;
+      if (File(p.join(dir.path, 'latest_releases.json')).existsSync()) return true;
+      for (final entity in dir.listSync(followLinks: false)) {
+        if (entity is! File) continue;
+        final base = p.basename(entity.path);
+        for (final plat in _supportedUpdatePlatforms) {
+          if (_matchesPlatformReleaseFile(base, plat)) return true;
+        }
+      }
+    } catch (_) {}
+    return false;
+  }
+
+  Future<String> _discoverReleasesDir() async {
+    final configured = _expandWorkspaceRoot(_releasesDir);
+    if (configured.isNotEmpty) {
+      final d = Directory(configured);
+      if (d.existsSync()) return configured;
+    }
+
+    final candidates = <String>[];
+    final seen = <String>{};
+    void addCandidate(String rawPath) {
+      final norm = _expandWorkspaceRoot(rawPath);
+      if (norm.isNotEmpty && seen.add(norm)) {
+        candidates.add(norm);
+      }
+    }
+
+    // 1. Từ thư mục hiện tại và đi ngược lên tối đa 4 cấp
+    var cur = p.normalize(p.absolute(Directory.current.path));
+    for (var i = 0; i < 5; i++) {
+      addCandidate(p.join(cur, 'dist'));
+      addCandidate(p.join(cur, 'apps', 'plugins', 'agent-coder', 'dist'));
+      final parent = p.dirname(cur);
+      if (parent == cur) break;
+      cur = parent;
+    }
+
+    // 2. Từ các phiên chat cục bộ đã mở trên App Chính (hữu ích khi chạy bản .deb cài tại /opt/ai-type-agent)
+    try {
+      final sessions = await _db.getSessions();
+      for (final s in sessions) {
+        final scope = (s.workingDirScope ?? '').trim();
+        if (scope.isEmpty) continue;
+        addCandidate(p.join(scope, 'dist'));
+        addCandidate(p.join(scope, 'apps', 'plugins', 'agent-coder', 'dist'));
+      }
+    } catch (_) {}
+
+    // Ưu tiên thư mục có sẵn latest_releases.json trước, sau đó mới tới thư mục chỉ có file nhị phân
+    for (final c in candidates) {
+      if (File(p.join(c, 'latest_releases.json')).existsSync()) {
+        return c;
+      }
+    }
+    for (final c in candidates) {
+      if (_dirHasAnyReleaseArtifact(Directory(c))) {
+        return c;
+      }
+    }
+    return configured;
+  }
+
+  Future<String> _readSha256ForFile(File file) async {
+    try {
+      final sidecar = File('${file.path}.sha256');
+      if (sidecar.existsSync()) {
+        final raw = (await sidecar.readAsString()).trim();
+        final token = raw.split(RegExp(r'\s+')).first.trim();
+        if (_isValidSha256Hex(token)) {
+          return token.toLowerCase();
+        }
+      }
+    } catch (_) {}
+
+    try {
+      final st = file.statSync();
+      final cacheKey = '${file.path}|${st.size}|${st.modified.millisecondsSinceEpoch}';
+      final cached = _releaseShaCache[cacheKey];
+      if (cached != null) return cached;
+      final digest = await sha256.bind(file.openRead()).first;
+      final hex = digest.toString().toLowerCase();
+      if (_releaseShaCache.length > 32) {
+        _releaseShaCache.clear();
+      }
+      _releaseShaCache[cacheKey] = hex;
+      return hex;
+    } catch (_) {
+      return '';
+    }
+  }
+
+  Future<({File file, Map<String, dynamic> metadata})?> _resolveHostReleaseForPlatform(
+    String releasesDir,
+    String platform,
+  ) async {
+    if (releasesDir.isEmpty || platform.isEmpty) return null;
+    final dir = Directory(releasesDir);
+    if (!dir.existsSync()) return null;
+
+    // 1. Ưu tiên đọc từ latest_releases.json (sinh tự động bởi build_apk.sh / build_deb.sh / CI)
+    final manifestFile = File(p.join(releasesDir, 'latest_releases.json'));
+    if (manifestFile.existsSync()) {
+      try {
+        final decoded = jsonDecode(await manifestFile.readAsString());
+        if (decoded is Map) {
+          Map<String, dynamic>? entry;
+          final platformsMap = decoded['platforms'];
+          if (platformsMap is Map && platformsMap[platform] is Map) {
+            entry = Map<String, dynamic>.from(platformsMap[platform] as Map);
+          } else if (normalizeUpdatePlatform(decoded['platform']?.toString() ?? '') == platform) {
+            entry = Map<String, dynamic>.from(decoded);
+          }
+          if (entry != null) {
+            final fileName = (entry['file_name'] ?? entry['fileName'] ?? '').toString().trim();
+            if (fileName.isNotEmpty &&
+                p.basename(fileName) == fileName &&
+                !fileName.contains('..')) {
+              final targetPath = p.normalize(p.join(releasesDir, fileName));
+              if (isPathWithinRoot(targetPath, releasesDir)) {
+                final targetFile = File(targetPath);
+                if (targetFile.existsSync()) {
+                  final stat = targetFile.statSync();
+                  final manifestSize = _parsePositiveInt(entry['size']);
+                  final manifestSha = (entry['sha256']?.toString() ?? '').trim().toLowerCase();
+                  final sizeMatches = manifestSize > 0 && manifestSize == stat.size;
+                  final shaHex = (sizeMatches && _isValidSha256Hex(manifestSha))
+                      ? manifestSha
+                      : await _readSha256ForFile(targetFile);
+                  final versionName = (entry['version_name'] ?? entry['versionName'] ?? '').toString().trim();
+                  final versionCode = _parsePositiveInt(entry['version_code'] ?? entry['versionCode']);
+                  final updatedAt = (entry['updated_at'] ?? entry['updatedAt'] ?? stat.modified.toUtc().toIso8601String())
+                      .toString()
+                      .trim();
+                  final releaseNotes = (entry['release_notes'] ?? entry['releaseNotes'] ?? '').toString().trim();
+                  return (
+                    file: targetFile,
+                    metadata: {
+                      'platform': platform,
+                      'version_name': versionName.isNotEmpty ? versionName : _extractVersionFromFileName(fileName),
+                      'version_code': versionCode,
+                      'file_name': fileName,
+                      'size': stat.size,
+                      'sha256': shaHex,
+                      'updated_at': updatedAt,
+                      if (releaseNotes.isNotEmpty) 'release_notes': releaseNotes,
+                      'download_path': '${ApiConstants.epRemoteAppUpdateDownload}?platform=$platform',
+                    },
+                  );
+                }
+              }
+            }
+          }
+        }
+      } catch (_) {}
+    }
+
+    // 2. Fallback quét trực tiếp các tệp phát hành mới nhất theo nền tảng trong thư mục
+    File? newestFile;
+    DateTime newestMod = DateTime.fromMillisecondsSinceEpoch(0);
+    try {
+      for (final entity in dir.listSync(followLinks: false)) {
+        if (entity is! File) continue;
+        final base = p.basename(entity.path);
+        if (!_matchesPlatformReleaseFile(base, platform)) continue;
+        final st = entity.statSync();
+        if (st.size <= 0) continue;
+        if (newestFile == null || st.modified.isAfter(newestMod)) {
+          newestFile = entity;
+          newestMod = st.modified;
+        }
+      }
+    } catch (_) {}
+
+    if (newestFile == null) return null;
+    final st = newestFile.statSync();
+    final fileName = p.basename(newestFile.path);
+    final shaHex = await _readSha256ForFile(newestFile);
+    return (
+      file: newestFile,
+      metadata: {
+        'platform': platform,
+        'version_name': _extractVersionFromFileName(fileName),
+        'version_code': 0,
+        'file_name': fileName,
+        'size': st.size,
+        'sha256': shaHex,
+        'updated_at': st.modified.toUtc().toIso8601String(),
+        'download_path': '${ApiConstants.epRemoteAppUpdateDownload}?platform=$platform',
+      },
+    );
+  }
+
+  Future<void> _handleAppUpdateInfo(
+    HttpRequest req,
+    ({String clientId, String deviceName, String os, String ip}) clientInfo,
+  ) async {
+    final res = req.response;
+    final requestedRaw = req.uri.queryParameters['platform'] ?? clientInfo.os;
+    final platform = normalizeUpdatePlatform(requestedRaw);
+    if (platform.isEmpty) {
+      await _sendJson(res, HttpStatus.badRequest, {
+        'ok': false,
+        'error': 'Nền tảng không hợp lệ. Hỗ trợ: ${_supportedUpdatePlatforms.join(', ')}.',
+      });
+      return;
+    }
+
+    final releasesDir = await _discoverReleasesDir();
+    final availablePlatforms = <String>[];
+    Map<String, dynamic>? selectedRelease;
+    if (releasesDir.isNotEmpty) {
+      for (final plat in _supportedUpdatePlatforms) {
+        final resolved = await _resolveHostReleaseForPlatform(releasesDir, plat);
+        if (resolved != null) {
+          availablePlatforms.add(plat);
+          if (plat == platform) {
+            selectedRelease = resolved.metadata;
+          }
+        }
+      }
+    }
+
+    await _sendJson(res, HttpStatus.ok, {
+      'ok': true,
+      'source': 'primary_host',
+      'host_name': _deviceName,
+      'releases_dir': releasesDir,
+      'platform': platform,
+      'available': selectedRelease != null,
+      'release': ?selectedRelease,
+      'available_platforms': availablePlatforms,
+    });
+  }
+
+  Future<void> _handleAppUpdateDownload(
+    HttpRequest req,
+    ({String clientId, String deviceName, String os, String ip}) clientInfo,
+  ) async {
+    final res = req.response;
+    final requestedRaw = req.uri.queryParameters['platform'] ?? clientInfo.os;
+    final platform = normalizeUpdatePlatform(requestedRaw);
+    if (platform.isEmpty) {
+      await _sendJson(res, HttpStatus.badRequest, {
+        'ok': false,
+        'error': 'Nền tảng tải cập nhật không hợp lệ.',
+      });
+      return;
+    }
+
+    final releasesDir = await _discoverReleasesDir();
+    final resolved = await _resolveHostReleaseForPlatform(releasesDir, platform);
+    if (resolved == null || !resolved.file.existsSync()) {
+      await _sendJson(res, HttpStatus.notFound, {
+        'ok': false,
+        'error': 'Không tìm thấy gói cập nhật cho nền tảng "$platform" trên App Chính.',
+      });
+      return;
+    }
+
+    final file = resolved.file;
+    final fileLength = await file.length();
+    final fileName = p.basename(file.path);
+    final mimeType = platform == 'android'
+        ? 'application/vnd.android.package-archive'
+        : RemoteFsEntry.detectMimeType(file.path);
+    final asciiName = fileName.replaceAll(RegExp(r'[^\x20-\x7E]'), '_').replaceAll('"', '');
+    final encodedName = Uri.encodeComponent(fileName);
+    final shaHex = (resolved.metadata['sha256']?.toString() ?? '').trim();
+
+    res.headers.set(HttpHeaders.contentTypeHeader, mimeType);
+    res.headers.set(HttpHeaders.acceptRangesHeader, 'bytes');
+    if (shaHex.isNotEmpty) {
+      res.headers.set(HttpHeaders.etagHeader, '"$shaHex"');
+      res.headers.set('X-Release-Sha256', shaHex);
+    }
+    res.headers.set(
+      'Content-Disposition',
+      'attachment; filename="$asciiName"; filename*=UTF-8\'\'$encodedName',
+    );
+
+    final rangeHeader = req.headers.value(HttpHeaders.rangeHeader)?.trim();
+    if (rangeHeader != null && rangeHeader.startsWith('bytes=') && fileLength > 0) {
+      final match = RegExp(r'^bytes=(\d*)-(\d*)$').firstMatch(rangeHeader);
+      if (match != null) {
+        final startStr = match.group(1) ?? '';
+        final endStr = match.group(2) ?? '';
+        int start;
+        int end;
+        if (startStr.isEmpty && endStr.isNotEmpty) {
+          final suffix = int.tryParse(endStr) ?? 0;
+          start = (fileLength - suffix).clamp(0, fileLength - 1);
+          end = fileLength - 1;
+        } else {
+          start = int.tryParse(startStr) ?? 0;
+          end = endStr.isNotEmpty ? (int.tryParse(endStr) ?? (fileLength - 1)) : (fileLength - 1);
+        }
+        if (start >= fileLength || start > end) {
+          res.statusCode = HttpStatus.requestedRangeNotSatisfiable;
+          res.headers.set(HttpHeaders.contentRangeHeader, 'bytes */$fileLength');
+          await res.close();
+          return;
+        }
+        end = end.clamp(start, fileLength - 1);
+        final chunkLen = end - start + 1;
+        res.statusCode = HttpStatus.partialContent;
+        res.headers.set(HttpHeaders.contentRangeHeader, 'bytes $start-$end/$fileLength');
+        res.headers.set(HttpHeaders.contentLengthHeader, chunkLen.toString());
+        await res.addStream(file.openRead(start, end + 1));
+        await res.close();
+        return;
+      }
+    }
+
+    res.statusCode = HttpStatus.ok;
+    res.headers.set(HttpHeaders.contentLengthHeader, fileLength.toString());
+    await res.addStream(file.openRead());
+    await res.close();
   }
 }
