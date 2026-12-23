@@ -369,7 +369,7 @@ void main() {
         expect(decoded['ok'], isTrue);
         expect(decoded['role'], 'primary');
         expect(decoded['device_name'], 'Ubuntu Workstation Primary');
-        expect(decoded['app_version'], '1.5.12');
+        expect(decoded['app_version'], '1.5.13');
         expect(decoded['cli_agents_count'], 2);
       } finally {
         client.close();
@@ -384,7 +384,7 @@ void main() {
       final info = await api.getRemoteHostInfo();
       expect(info, isNotNull);
       expect(info!['device_name'], 'Ubuntu Workstation Primary');
-      expect(info['app_version'], '1.5.12');
+      expect(info['app_version'], '1.5.13');
 
       final agents = await api.getRemoteCliAgents();
       expect(agents.length, 2);

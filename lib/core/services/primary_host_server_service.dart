@@ -1555,7 +1555,7 @@ class PrimaryHostServerService {
           'role': 'primary',
           'device_name': _deviceName,
           'os': Platform.operatingSystem,
-          'app_version': '1.5.12',
+          'app_version': '1.5.13',
           'port': _boundPort,
           'active_model': cfg['active_agent_engine']?.toString() ?? cfg['ai_model']?.toString() ?? 'glm-5.3',
           'sessions_count': sessions.length,
@@ -2901,7 +2901,7 @@ class PrimaryHostServerService {
 
   static String _extractVersionFromFileName(String fileName) {
     final m = RegExp(r'(\d+\.\d+\.\d+)').firstMatch(fileName);
-    return m?.group(1) ?? '1.5.12';
+    return m?.group(1) ?? '1.5.13';
   }
 
   static int _parsePositiveInt(dynamic raw) {

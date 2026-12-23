@@ -627,7 +627,10 @@ class _ChatScreenState extends State<ChatScreen> {
       final sessionTarget = chatProv.currentSession?.targetServer;
       ServerModel? currentServer = serverProv.selectedServer;
       if (sessionTarget != null && sessionTarget.isNotEmpty) {
-        if (sessionTarget == 'Local Machine' || sessionTarget == 'Local' || sessionTarget == '127.0.0.1') {
+        if (sessionTarget == 'Local Machine' ||
+            sessionTarget == 'Local' ||
+            sessionTarget == 'localhost' ||
+            sessionTarget == '127.0.0.1') {
           currentServer = null;
         } else {
           final matched = serverProv.servers.where((s) => s.name == sessionTarget || s.serverIp == sessionTarget || s.id == sessionTarget);
@@ -640,6 +643,7 @@ class _ChatScreenState extends State<ChatScreen> {
         fileName: item.name,
         bytes: fileBytes,
         targetDir: currentScope,
+        sourcePath: item.path,
         server: currentServer,
         onProgress: (sent, total, prog) {
           if (!mounted) return;
@@ -660,12 +664,13 @@ class _ChatScreenState extends State<ChatScreen> {
         final idx = _attachedFiles.indexWhere((x) => x.name == item.name);
         if (idx != -1) {
           if (res['status'] == 'success') {
+            final isDirectLocal = res['direct_local'] == true;
             setState(() {
               _attachedFiles[idx] = _attachedFiles[idx].copyWith(
                 isUploading: false,
                 isUploaded: true,
                 uploadProgress: 1.0,
-                remotePath: res['remote_path']?.toString(),
+                remotePath: isDirectLocal ? null : res['remote_path']?.toString(),
               );
             });
           } else {
@@ -711,7 +716,11 @@ class _ChatScreenState extends State<ChatScreen> {
   }
 
   Future<void> _downloadAttachment(AttachmentItem att) async {
-    final remotePath = att.remotePath ?? '/opt/ai_agent/uploads/${att.name}';
+    final remotePath = (att.remotePath != null && att.remotePath!.isNotEmpty)
+        ? att.remotePath!
+        : ((att.path != null && att.path!.isNotEmpty)
+            ? att.path!
+            : '/opt/ai_agent/uploads/${att.name}');
     final currentSid = context.read<ChatProvider>().currentSession?.id;
     await showStreamingDownloadDialog(
       context: context,
@@ -2999,9 +3008,11 @@ class _ChatScreenState extends State<ChatScreen> {
                                     ),
                                     const SizedBox(width: 6),
                                   ] else if (att.isUploaded) ...[
-                                    const Tooltip(
-                                      message: 'Đã lưu trên VPS',
-                                      child: Icon(Icons.check_circle_rounded, size: 14, color: AppColors.accent),
+                                    Tooltip(
+                                      message: (att.remotePath != null && att.remotePath!.isNotEmpty)
+                                          ? 'Đã lưu trên VPS'
+                                          : 'Đọc trực tiếp từ đường dẫn cục bộ',
+                                      child: const Icon(Icons.check_circle_rounded, size: 14, color: AppColors.accent),
                                     ),
                                     const SizedBox(width: 6),
                                   ] else if (att.error != null) ...[

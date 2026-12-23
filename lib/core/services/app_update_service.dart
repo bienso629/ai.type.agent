@@ -154,7 +154,7 @@ class AppUpdateService {
 
   static const MethodChannel _channel = MethodChannel('ai_type_agent/app_updater');
 
-  static const String kFallbackVersionName = '1.5.12';
+  static const String kFallbackVersionName = '1.5.13';
   static const int kFallbackBuildNumber = int.fromEnvironment('APP_BUILD_NUMBER', defaultValue: 1);
 
   /// Mặc định lấy từ GitHub Releases của dự án (có thể đổi sang JSON manifest riêng bất kỳ).

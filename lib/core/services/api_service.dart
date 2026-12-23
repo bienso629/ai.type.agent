@@ -130,7 +130,7 @@ class ApiService {
         'role': 'primary',
         'device_name': await _storage.getPrimaryHostName(),
         'os': Platform.operatingSystem,
-        'app_version': '1.5.12',
+        'app_version': '1.5.13',
       };
     }
     try {
@@ -1570,6 +1570,7 @@ class ApiService {
     required String fileName,
     required Uint8List bytes,
     String? targetDir,
+    String? sourcePath,
     ServerModel? server,
     void Function(int sentBytes, int totalBytes, double progress)? onProgress,
   }) async {
@@ -1601,11 +1602,29 @@ class ApiService {
         server.name == 'Local Machine' ||
         server.name == 'Local' ||
         server.name == 'localhost' ||
-        server.serverIp == '127.0.0.1';
+        server.serverIp == '127.0.0.1' ||
+        server.serverIp == 'localhost';
 
-    // 1. If on Local Machine, save directly to local disk without SSH
+    // 1. If on Local Machine, reuse the existing file path directly;
+    // only persist bytes into <destDir>/uploads when there is no readable local path.
     if (isLocal) {
       try {
+        final cleanSourcePath = sourcePath?.trim() ?? '';
+        if (cleanSourcePath.isNotEmpty) {
+          final sourceFile = File(cleanSourcePath);
+          if (sourceFile.existsSync()) {
+            final resolvedSize = bytes.isNotEmpty ? bytes.length : await sourceFile.length();
+            if (onProgress != null) onProgress(resolvedSize, resolvedSize, 1.0);
+            return {
+              'status': 'success',
+              'remote_path': sourceFile.path,
+              'local_path': sourceFile.path,
+              'direct_local': true,
+              'size': resolvedSize,
+              'name': fileName,
+            };
+          }
+        }
         final cleanFileName = fileName.replaceAll(RegExp(r'[^\w\.\-\_]'), '_');
         String destDir = targetDir ?? Directory.current.path;
         if (!Directory(destDir).existsSync()) {
