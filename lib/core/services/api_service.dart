@@ -130,7 +130,7 @@ class ApiService {
         'role': 'primary',
         'device_name': await _storage.getPrimaryHostName(),
         'os': Platform.operatingSystem,
-        'app_version': '1.5.13',
+        'app_version': '1.5.14',
       };
     }
     try {

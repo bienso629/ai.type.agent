@@ -622,29 +622,17 @@ class _ChatScreenState extends State<ChatScreen> {
 
       if (!mounted) return;
       final chatProv = context.read<ChatProvider>();
-      final serverProv = context.read<ServerProvider>();
       final currentScope = chatProv.currentSessionScope;
-      final sessionTarget = chatProv.currentSession?.targetServer;
-      ServerModel? currentServer = serverProv.selectedServer;
-      if (sessionTarget != null && sessionTarget.isNotEmpty) {
-        if (sessionTarget == 'Local Machine' ||
-            sessionTarget == 'Local' ||
-            sessionTarget == 'localhost' ||
-            sessionTarget == '127.0.0.1') {
-          currentServer = null;
-        } else {
-          final matched = serverProv.servers.where((s) => s.name == sessionTarget || s.serverIp == sessionTarget || s.id == sessionTarget);
-          if (matched.isNotEmpty) {
-            currentServer = matched.first;
-          }
-        }
-      }
+      // Agent ở Native Mode luôn chạy cục bộ trên máy App Chính; server SSH gắn
+      // với phiên chỉ là mục tiêu liên kết (ssh_<server>/scp_<server>), không phải
+      // nơi Agent đọc tệp đính kèm. Đẩy tệp qua SSH ở đây sẽ làm Agent cục bộ
+      // không thấy tệp và tạo thư mục uploads/ rác trên server từ xa.
       final res = await _api.uploadFile(
         fileName: item.name,
         bytes: fileBytes,
         targetDir: currentScope,
         sourcePath: item.path,
-        server: currentServer,
+        server: null,
         onProgress: (sent, total, prog) {
           if (!mounted) return;
           final idx = _attachedFiles.indexWhere((x) => x.name == item.name);

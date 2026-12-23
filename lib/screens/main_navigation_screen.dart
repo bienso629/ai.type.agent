@@ -912,7 +912,7 @@ class _MainNavigationScreenState extends State<MainNavigationScreen> with Widget
                                 return const SizedBox.shrink();
                               },
                             ),
-                            const Text('v1.5.13', style: TextStyle(fontFamily: 'monospace', fontSize: 10, color: AppColors.textMuted)),
+                            const Text('v1.5.14', style: TextStyle(fontFamily: 'monospace', fontSize: 10, color: AppColors.textMuted)),
                           ],
                         ),
                 ),
@@ -1082,7 +1082,7 @@ class _MainNavigationScreenState extends State<MainNavigationScreen> with Widget
                                   ),
                                 ),
                               const Text(
-                                'v1.5.13',
+                                'v1.5.14',
                                 style: TextStyle(fontFamily: 'monospace', fontSize: 10, color: AppColors.textMuted),
                               ),
                             ],

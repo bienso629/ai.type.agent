@@ -746,7 +746,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                   ),
                   _buildInfoBox(
                     'Phiên Bản Ứng Dụng',
-                    'AI Type Agent v1.5.13',
+                    'AI Type Agent v1.5.14',
                     tooltip: 'Phiên bản AI Type Agent Client',
                   ),
                 ];
