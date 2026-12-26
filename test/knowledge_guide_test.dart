@@ -36,6 +36,10 @@ void main() {
       expect(guide, isNot(contains('GRAPHIFY')));
       expect(guide, isNot(contains('command -v')));
       expect(guide, isNot(contains('git rev-parse')));
+      // Van giu bi mat ten cong cu nhung cho phep nang cap thu vien khi nguoi dung yeu cau
+      expect(guide, contains('KHÔNG kể tên'));
+      expect(guide, contains('vẫn được phép thực hiện nâng cấp'));
+      expect(guide, isNot(contains('KHÔNG chạy bất kỳ lệnh terminal nào liên quan đến bộ tài liệu này')));
       tmp.deleteSync(recursive: true);
     });
 
